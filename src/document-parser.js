@@ -88,8 +88,7 @@ export class DocumentParser {
       });
       const pdf = await loadingTask.promise;
       const numPages = pdf.numPages;
-      const units = [];
-      let fullText = '';
+      const pageTexts = [];
 
       for (let i = 1; i <= numPages; i++) {
         const page = await pdf.getPage(i);
@@ -97,23 +96,40 @@ export class DocumentParser {
         const viewport = page.getViewport({ scale: 1.0 });
 
         // Spatially reconstruct columns, lines, and de-hyphenated words
-        const pageText = this.extractPageTextSpatially(textContent.items, viewport);
-        const trimmedPage = pageText.trim();
-
-        units.push({
-          unitNumber: i,
-          title: `Page ${i}`,
-          text: trimmedPage
-        });
-
-        fullText += `\n\n--- [Page ${i} of ${numPages}] ---\n\n` + trimmedPage;
+        pageTexts.push(this.extractPageTextSpatially(textContent.items, viewport).trim());
       }
 
-      const strippedContent = fullText.replace(/--- \[Page \d+ of \d+\] ---/g, '').trim();
-      const hasSelectableText = strippedContent && strippedContent.length >= 10;
+      // §9 P2 — Scanned-PDF path: near-zero readable text means a photocopy.
+      // Never error out; mark the pages and let the Gemini multimodal path
+      // (inlineData, see DocumentSummarizer) read the scan as images.
+      const assessment = this.assessPdfPages(pageTexts, numPages);
+      const units = [];
+      let fullText = '';
 
-      if (!hasSelectableText && !base64Data) {
-        throw new Error(`No readable digital text could be extracted from "${filename}". This PDF appears to be a scanned photocopy without selectable text. Please upload a PDF with selectable text, a Word (.docx) file, or plain text.`);
+      for (let i = 0; i < numPages; i++) {
+        const pageNo = i + 1;
+        const pageText = pageTexts[i] || '';
+        const unitText = assessment.isScanned
+          ? (pageText ? `${pageText}\n\n` : '') + `-- [Page ${pageNo} of ${numPages}: scanned image] --`
+          : pageText;
+        units.push({
+          unitNumber: pageNo,
+          title: `Page ${pageNo}`,
+          text: unitText
+        });
+
+        fullText += `\n\n--- [Page ${pageNo} of ${numPages}] ---\n\n` + unitText;
+      }
+
+      const strippedContent = fullText
+        .replace(/--- \[Page \d+ of \d+\] ---/g, '')
+        .replace(/-- \[Page \d+ of \d+: scanned image\] --/g, '')
+        .trim();
+      const hasSelectableText = !assessment.isScanned && Boolean(strippedContent) && strippedContent.length >= 10;
+
+      if (assessment.isScanned && !base64Data) {
+        // §9 friendly taxonomy: scanned + unsendable → honest guidance, never a bare error.
+        throw this.friendlyError(`No readable text on this PDF ("${filename}") — it looks scanned, and the file could not be prepared for AI image reading (over 20 MB or unreadable). Try a smaller scan, or a document with selectable text.`);
       }
 
       return {
@@ -123,14 +139,57 @@ export class DocumentParser {
         totalUnits: numPages,
         unitLabel: 'Pages',
         rawText: fullText.trim(),
-        hasSelectableText: Boolean(hasSelectableText),
+        hasSelectableText,
+        isScanned: assessment.isScanned,
+        tooLargeForAI: !base64Data,
         units,
         base64Data
       };
     } catch (err) {
       console.error('PDF parsing error:', err);
-      throw err;
+      throw this.friendlyParseError(err, filename);
     }
+  }
+
+  /**
+   * §9 P2 — Classifies a parsed PDF as a scanned photocopy vs readable text.
+   * A page counts as "readable" at >=200 chars of real text (a paragraph);
+   * departmental photocopies yield near-zero. Scanned when fewer than 5% of
+   * pages are readable (or total text is negligible). Pure — headless-testable.
+   */
+  static assessPdfPages(pageTexts, numPages) {
+    const texts = Array.isArray(pageTexts) ? pageTexts : [];
+    const chars = texts.map((t) => (t || '').replace(/\s+/g, '').length);
+    const totalChars = chars.reduce((acc, n) => acc + n, 0);
+    const readablePages = chars.filter((n) => n >= 200).length;
+    const pages = Math.max(1, Number(numPages) || texts.length || 1);
+    return {
+      isScanned: totalChars < 10 || readablePages / pages < 0.05,
+      readablePages
+    };
+  }
+
+  /** Marks an Error as taxonomy-friendly so friendlyParseError never re-wraps it. */
+  static friendlyError(message) {
+    const e = new Error(message);
+    e.friendly = true;
+    return e;
+  }
+
+  /**
+   * §9 P2 — Friendly error taxonomy: Ana never sees a bare exception.
+   * Maps known PDF.js failure modes to plain-language guidance.
+   */
+  static friendlyParseError(err, filename) {
+    if (err && err.friendly) return err;
+    const msg = String((err && err.message) || err || '');
+    if (/password/i.test(msg)) {
+      return this.friendlyError('This PDF is password-protected. Remove the password (save a copy without security), then upload again.');
+    }
+    if (/invalid pdf|pdf header|structure|corrupt|damaged|xref/i.test(msg)) {
+      return this.friendlyError(`This PDF looks damaged or is not a valid PDF ("${filename}"). Try re-saving or exporting it as a PDF, then upload again.`);
+    }
+    return this.friendlyError(`Could not read "${filename}" as a PDF. Try re-saving or exporting it as a PDF, then upload again.`);
   }
 
   /**

@@ -2093,13 +2093,20 @@ export class DocumentDesk {
       const extractedDoc = await DocumentParser.parseFile(file);
 
       // Verify readable text was actually extracted or visual data is present for multimodal processing
-      const cleanContent = (extractedDoc.rawText || '').replace(/--- \[Page \d+ of \d+\] ---/g, '').trim();
+      const cleanContent = (extractedDoc.rawText || '')
+        .replace(/--- \[Page \d+ of \d+\] ---/g, '')
+        .replace(/-- \[Page \d+ of \d+: scanned image\] --/g, '')
+        .trim();
       const hasVisualData = Boolean(extractedDoc.base64Data);
 
       if (!cleanContent || cleanContent.length < 5) {
         if (hasVisualData) {
-          extractedDoc.rawText = `[Visual Educational Document: ${file.name}]\nVisual document prepared for multimodal pedagogical analysis.`;
-        } else {
+          // Keep the scanned markers for scanned PDFs — they are honest page
+          // placeholders. Only fully-visual non-PDF docs get the placeholder.
+          if (!extractedDoc.isScanned) {
+            extractedDoc.rawText = `[Visual Educational Document: ${file.name}]\nVisual document prepared for multimodal pedagogical analysis.`;
+          }
+        } else if (!extractedDoc.isScanned) {
           throw new Error(`No readable digital text could be found in "${file.name}". If this is a scanned photocopy or image-only PDF, please upload a document with digital selectable text, or a Word (.docx) file.`);
         }
       }
@@ -2113,7 +2120,7 @@ export class DocumentDesk {
       this.activeSubTab = 'verbatim';
       this.verbatimVisibleCount = 25;
       // Research rule: transcript default when text exists; auto-Original when visual-only.
-      const hasText = cleanContent && cleanContent.length >= 10;
+      const hasText = extractedDoc.hasSelectableText && cleanContent && cleanContent.length >= 10;
       this.verbatimView = hasText ? 'transcript' : 'original';
       this.revokeOriginalObjectUrl();
       this.ensureOriginalObjectUrl();
@@ -2123,6 +2130,12 @@ export class DocumentDesk {
       this.hideLoading();
       this.render();
       showToast(`"${extractedDoc.filename}" is loaded — review the source, then choose a summary.`, 'info');
+      // §9 honest-mode notices: scanned photocopies and >20 MB text-only mode.
+      if (extractedDoc.isScanned) {
+        showToast('This PDF looks scanned — using AI image reading (needs Gemini key).', 'info');
+      } else if (extractedDoc.tooLargeForAI) {
+        showToast('File too large (>20 MB for AI) — text-only mode.', 'info');
+      }
       if (typeof this.openSummaryChooser === 'function') {
         this.openSummaryChooser();
       }
