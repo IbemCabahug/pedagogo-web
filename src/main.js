@@ -1647,6 +1647,7 @@ FEMALE
 document.addEventListener('DOMContentLoaded', () => {
   window.pedagogoApp = new PedagogoDeskApp();
   initPwaUpdateFlow();
+  initPwaInstall();
 });
 
 /**
@@ -1694,4 +1695,57 @@ function initPwaUpdateFlow() {
     // Auto-check hourly so lab PCs pick up fixes without manual reload.
     setInterval(() => { try { reg.update(); } catch (e) {} }, 60 * 60 * 1000);
   }).catch(() => { /* offline-first is progressive enhancement — app works without SW */ });
+}
+
+/**
+ * PWA §10 — installable Desk on one calm tap.
+ * Shows a small 📲 control only while the browser offers a
+ * beforeinstallprompt (and we're not already running standalone), keeps the
+ * deferred prompt for the user gesture, and hides the control once installed.
+ * Dependency-free — PWA install is progressive enhancement.
+ */
+function initPwaInstall() {
+  try {
+    if (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) return;
+    const actions = document.querySelector('.app-header .header-actions');
+    if (!actions || !actions.querySelector('#btn-global-search')) return;
+    let deferred = null;
+    const hideBtn = (btn) => { if (btn) btn.remove(); };
+    const makeBtn = () => {
+      if (actions.querySelector('.btn-pwa-install')) return null;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-icon btn-pwa-install';
+      btn.title = 'Install Pedagogo Desk on this device';
+      btn.setAttribute('aria-label', 'Install Pedagogo Desk on this device');
+      btn.textContent = '📲';
+      btn.addEventListener('click', async () => {
+        try {
+          if (!deferred) {
+            showToast('Install is available from your browser menu (Settings → Install app).', 'info');
+            return;
+          }
+          const e = deferred;
+          deferred = null;
+          hideBtn(btn);
+          const choice = await e.prompt().catch(() => null);
+          if (choice && choice.outcome === 'accepted') {
+            showToast('🌸 Pedagogo installed — it opens like an app, and your local data is safe.', 'success');
+          }
+        } catch (err) { /* prompt unavailable — leave the browser's own install flow */ }
+      });
+      actions.insertBefore(btn, actions.firstChild);
+      return btn;
+    };
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferred = e;
+      makeBtn();
+    });
+    window.addEventListener('appinstalled', () => {
+      deferred = null;
+      const btn = actions.querySelector('.btn-pwa-install');
+      if (btn) hideBtn(btn);
+    });
+  } catch (e) { /* PWA install is progressive enhancement — never block the Desk */ }
 }

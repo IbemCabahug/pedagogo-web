@@ -9546,3 +9546,78 @@ body.dark-mode .device-notice-body {
   .device-notice-banner { display: none; }
 }
 
+/* =========================================================
+   §10 — PWA install + mobile reading-desk polish
+   ========================================================= */
+
+/* Calm install affordance (shown only when the browser offers it). */
+.btn-pwa-install {
+  border-color: var(--sage-primary);
+  background: var(--sage-light);
+  font-size: 15px;
+}
+
+/* Installed as a standalone app: clear the iOS safe areas + stop top-edge
+   scroll churn (home-screen = no browser chrome). */
+@media (display-mode: standalone) {
+  body {
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    overscroll-behavior-y: contain;
+  }
+}
+
+/* Coarse pointers (phones/tablets) deserve full-size tap targets. */
+@media (pointer: coarse) {
+  .btn-icon { width: 44px; height: 44px; }
+  .btn-term-miss {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .reading-subtab { min-height: 44px; }
+}
+
+@media (max-width: 640px) {
+  .reading-subtabs {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .reading-subtab {
+    flex: 1 0 auto;
+    white-space: nowrap;
+    padding: 8px 14px;
+  }
+  .drill-action-buttons {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .drill-action-buttons .btn-drill-demote,
+  .drill-action-buttons .btn-drill-promote {
+    width: 100%;
+  }
+}
+
+/* ≤480px: term bank rows stack into readable cards (plan §10 mobile QA). */
+@media (max-width: 480px) {
+  .term-bank-grid-head { display: none; }
+  .term-bank-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+    padding: 12px;
+  }
+  .term-bank-term {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-right: 0;
+  }
+  .term-bank-meaning,
+  .term-bank-anchor,
+  .term-bank-source {
+    padding-right: 0;
+  }
+  .term-bank-source { padding-left: 2px; }
+}
