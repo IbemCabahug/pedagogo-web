@@ -994,7 +994,7 @@ export class DocumentDesk {
               👁️ <span>Reveal Answer &amp; Why</span>
             </button>
           </div>
-          <div class="question-rationale-box" id="fill-rationale-${fNum}" style="display: none;">
+          <div class="question-rationale-box" id="fill-rationale-${fNum}" style="display: none;" role="region" aria-live="polite">
             <div class="rationale-answer-pill">Answer: ${this.simpleMarkdown(answer)}</div>
             <p class="rationale-text"><strong>Why:</strong> ${this.simpleMarkdown(why)}</p>
           </div>
@@ -1025,7 +1025,7 @@ export class DocumentDesk {
               👁️ <span>Reveal Answer &amp; Rationalization</span>
             </button>
           </div>
-          <div class="question-rationale-box" id="rationale-${qNum}" style="display: none;">
+          <div class="question-rationale-box" id="rationale-${qNum}" style="display: none;" role="region" aria-live="polite">
             <div class="rationale-answer-pill">Correct Answer: Option ${answer}</div>
             <p class="rationale-text"><strong>Why this is correct:</strong> ${this.simpleMarkdown(rationale)}</p>
           </div>
@@ -1374,15 +1374,15 @@ export class DocumentDesk {
       const sourceHtml = this.simpleMarkdown(t.source);
       const escTerm = this.escapeHtml(t.term);
       return `
-        <div class="term-bank-row">
-          <div class="term-bank-term">
-            <button type="button" class="btn-term-miss" data-term="${escTerm}" data-meaning="${this.escapeHtml(t.meaning)}" data-anchor="${this.escapeHtml(t.anchor)}" data-source="${this.escapeHtml(t.source)}" aria-pressed="false" title="Mark this term as a miss if you couldn't recall its meaning">☆</button>
+        <div class="term-bank-row" role="row">
+          <div class="term-bank-term" role="cell">
+            <button type="button" class="btn-term-miss" data-term="${escTerm}" data-meaning="${this.escapeHtml(t.meaning)}" data-anchor="${this.escapeHtml(t.anchor)}" data-source="${this.escapeHtml(t.source)}" aria-pressed="false" aria-label="Mark ${escTerm} as a miss if you couldn't recall its meaning" title="Mark this term as a miss if you couldn't recall its meaning">☆</button>
             <span class="term-bank-term-label">${escTerm}</span>
             <button type="button" class="btn-term-quiz" data-term="${escTerm}" data-meaning="${this.escapeHtml(t.meaning)}" data-anchor="${this.escapeHtml(t.anchor)}" aria-expanded="false" title="Quick check: type the term from its meaning">⚡ Quick check</button>
           </div>
-          <div class="term-bank-meaning">${this.simpleMarkdown(t.meaning)}</div>
-          <div class="term-bank-anchor">${this.simpleMarkdown(t.anchor)}</div>
-          <div class="term-bank-source">${sourceHtml}</div>
+          <div class="term-bank-meaning" role="cell">${this.simpleMarkdown(t.meaning)}</div>
+          <div class="term-bank-anchor" role="cell">${this.simpleMarkdown(t.anchor)}</div>
+          <div class="term-bank-source" role="cell">${sourceHtml}</div>
         </div>`;
     }).join('');
 
@@ -1396,9 +1396,9 @@ export class DocumentDesk {
           <span class="term-bank-hint">Familiarize first — cover the meanings, recall each term aloud, then reveal.</span>
           <button type="button" class="btn-term-bank-cover" id="btn-term-bank-cover" aria-pressed="false">🙈 <span>Cover Meanings — Test Yourself</span></button>
         </div>
-        <div class="term-bank-wrap" id="term-bank-wrap">
-          <div class="term-bank-grid term-bank-grid-head">
-            <span>Term</span><span>In-Text Meaning</span><span>Memory Anchor</span><span>Source</span>
+        <div class="term-bank-wrap" id="term-bank-wrap" role="table" aria-label="Term bank — cover to recall, star the ones you miss">
+          <div class="term-bank-grid term-bank-grid-head" role="row">
+            <span role="columnheader">Term</span><span role="columnheader">In-Text Meaning</span><span role="columnheader">Memory Anchor</span><span role="columnheader">Source</span>
           </div>
           ${termRowsHtml}
         </div>
@@ -1879,7 +1879,7 @@ export class DocumentDesk {
         this.dispatchReviewerImport(questions);
         btnCrossDocPush.innerHTML = '✓ <span>Pushed!</span>';
         setTimeout(() => { btnCrossDocPush.innerHTML = '📥 <span>Push combined deck</span>'; }, 2200);
-        showToast(`✓ ${questions.length} drills pushed across this study set (1d / 3d / 7d).`, 'success');
+        showToast(`✓ ${questions.length} na-push na sa study set mo (1d / 3d / 7d). 🌿`, 'success');
       });
     }
 
@@ -1900,6 +1900,7 @@ export class DocumentDesk {
         this.updateMissedPushButton();
         btnSnMisses.innerHTML = '✓ <span>Pushed!</span>';
         setTimeout(() => { this.updateMissedPushButton(); }, 2200);
+        showToast('Na-push na sa reviewer — Box 1 na, 1d/3d/7d spaced na. 🌿', 'success');
       });
     }
     this.updateMissedPushButton();

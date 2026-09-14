@@ -9621,3 +9621,10 @@ body.dark-mode .device-notice-body {
   }
   .term-bank-source { padding-left: 2px; }
 }
+
+/* §11 — WCAG 2.4.7: keyboard focus is never invisible (hover-only is not enough).
+   Specific component rules may restyle the ring, but must keep a visible one. */
+:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
