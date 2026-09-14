@@ -3140,6 +3140,14 @@ body.dark-mode .zen-fullscreen-overlay {
   margin-top: 6px;
 }
 
+/* §12 — local-first privacy footer under the upload zone */
+.dropzone-privacy-note {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
 .format-pill {
   font-size: 11px;
   font-weight: 600;

@@ -253,7 +253,9 @@ export class SyncManager {
     pedagogo_attendance_sessions: { label: 'Roll Calls', icon: '📋' },
     pedagogo_assessments: { label: 'Assessments', icon: '📊' },
     pedagogo_lp_plans: { label: 'Lesson Plan Library', icon: '📚' },
-    pedagogo_lp_draft: { label: 'Plan Draft', icon: '🌱' }
+    pedagogo_lp_draft: { label: 'Plan Draft', icon: '🌱' },
+    pedagogo_study_set: { label: 'Study Set', icon: '📚' },
+    pedagogo_session_stats: { label: 'Session Stats', icon: '🕐' }
   };
 
   /** Count records inside any stored value (array, object-with-arrays, or scalar). */
@@ -512,6 +514,8 @@ export class SyncManager {
     const planDraft = parseKey('pedagogo_lp_draft', null);
     const letFlags = parseKey('pedagogo_let_flags', []);
     const letLogs = parseKey('pedagogo_let_logs', []);
+    const studySet = parseKey('pedagogo_study_set', {});
+    const sessionStats = parseKey('pedagogo_session_stats', null);
     const anecRecords = parseKey('pedagogo_anecdotal_records', []);
     const theme = localStorage.getItem('pedagogo_theme') || 'light';
     const perspective = localStorage.getItem('pedagogo_perspective') || 'STUDENT';
@@ -541,6 +545,7 @@ export class SyncManager {
         letLogs: Array.isArray(letLogs) ? letLogs.length : 0,
         anecdotalNotes: Array.isArray(anecRecords) ? anecRecords.length : 0,
         readingSessions: Object.keys(readingSessions || {}).length,
+        studySetDocs: Object.keys(studySet || {}).length,
         hasLessonPlan: !!savedLp
       },
       stores: {
@@ -563,7 +568,9 @@ export class SyncManager {
         pedagogo_lp_plans: planLibrary,
         pedagogo_lp_draft: planDraft,
         pedagogo_theme: theme,
-        pedagogo_perspective: perspective
+        pedagogo_perspective: perspective,
+        pedagogo_study_set: studySet,
+        pedagogo_session_stats: sessionStats
       }
     };
 

@@ -11,6 +11,8 @@ import { ReadingTelemetry } from './reading-telemetry.js';
 import { SyncManager } from './sync-manager.js';
 import { addAnalyzedDoc, crossDocStudyNext, studySetChip, STUDY_SET_KEY } from './study-set.js';
 import { bumpSessionStats, parseSessionStats, sessionWord, SESSION_STATS_KEY } from './session-stats.js';
+import { upsertReadingHistory, READING_HISTORY_KEY } from './reading-history.js';
+import { estimateRemainingBytes, slimEntry } from './storage-guard.js';
 import { checkTermAnswer } from './term-quiz.js';
 
 export class DocumentDesk {
@@ -177,13 +179,28 @@ export class DocumentDesk {
         if (oldest && oldest.id !== entry.id) delete sessions[oldest.id];
       }
 
+      // §12 quota guard: if the origin is close to the localStorage ceiling,
+      // pre-emptively slim this session's heavy doc text. The small analysis
+      // markdown + misses are always the last thing to go — actually never:
+      // slimEntry only drops doc text/render blobs, never the analysis.
+      try {
+        const remaining = estimateRemainingBytes();
+        if (remaining !== null && remaining < 400 * 1024) {
+          const { slimmed } = slimEntry(entry);
+          sessions[entry.id] = slimmed;
+        }
+      } catch (e) { /* budget estimate is best-effort */ }
+
       try {
         localStorage.setItem(this.SESSIONS_KEY, JSON.stringify(sessions));
       } catch (quotaErr) {
-        // Quota exceeded (huge doc): keep only this session and retry once
-        const trimmed = {};
-        trimmed[entry.id] = entry;
-        localStorage.setItem(this.SESSIONS_KEY, JSON.stringify(trimmed));
+        // Quota exceeded (huge doc): slim this session's text and retry once
+        try {
+          const { slimmed } = slimEntry(entry);
+          const trimmed = {};
+          trimmed[entry.id] = slimmed;
+          localStorage.setItem(this.SESSIONS_KEY, JSON.stringify(trimmed));
+        } catch (e2) { /* already rendered on screen — persistence is best-effort */ }
       }
 
       if (!this._loggedSaveIds) this._loggedSaveIds = new Set();
@@ -364,6 +381,8 @@ export class DocumentDesk {
           <span class="format-pill">🖼️ Images &amp; Scans</span>
           <span class="format-pill">🔒 100% Private (No Cloud Storage)</span>
         </div>
+
+        <p class="dropzone-privacy-note">🔒 <strong>Data is stored only on this device.</strong> Nothing leaves your browser except a summary request you choose to send with your own AI key.</p>
       </div>
 
       ${deskSessions.length ? this.renderResumeStrip(deskSessions) : ''}
@@ -1156,6 +1175,58 @@ export class DocumentDesk {
     } catch (e) { /* study set persistence is best-effort; never block the desk */ }
   }
 
+  // ============================================================
+  // §12 — Continuity: reading history (backup → "Continue studying")
+  // ============================================================
+
+  /**
+   * Upserts the current (or an explicit) doc into pedagogo_reading_history.
+   * The compact record rides the Unified Backup Hub to a new device, where the
+   * resume strip can show "filename · N star misses · drills pushed".
+   * Best-effort: history never blocks the desk.
+   */
+  recordReadingHistory(entry = {}) {
+    try {
+      const explicitId = Boolean(entry.id);
+      const id = explicitId ? entry.id : (this.currentDocId || this.makeDocId(this.currentDoc));
+      if (!id) return;
+      const filename = entry.filename || this.currentDoc?.filename || 'document';
+      let drills = entry.drills;
+      let mcqs = entry.mcqs;
+      if (drills === undefined || mcqs === undefined) {
+        const analysis = explicitId ? null : this.currentAnalysis;
+        const questions = analysis && analysis.markdown
+          ? DocumentDesk.collectReviewerQuestionsFromMarkdown(analysis.markdown)
+          : [];
+        if (drills === undefined) drills = questions.filter((q) => q.cardKind === 'TERM_FILL_IN').length;
+        if (mcqs === undefined) mcqs = questions.filter((q) => q.cardKind === 'SCENARIO_MCQ').length;
+      }
+      const missCount = entry.termMisses !== undefined ? entry.termMisses : this.termBankMisses.size;
+      const rec = {
+        id,
+        filename,
+        analyzedAt: entry.analyzedAt || this.currentSessionSavedAt || new Date().toISOString(),
+        termMisses: Math.max(0, Number(missCount) || 0),
+        drillsPushedAt: entry.drillsPushedAt || null,
+        drills: Math.max(0, Number(drills) || 0),
+        mcqs: Math.max(0, Number(mcqs) || 0)
+      };
+      let list = [];
+      try { list = JSON.parse(localStorage.getItem(READING_HISTORY_KEY) || '[]') || []; } catch (e) { list = []; }
+      const next = upsertReadingHistory(list, rec);
+      localStorage.setItem(READING_HISTORY_KEY, JSON.stringify(next));
+    } catch (e) { /* history is best-effort; never block the desk */ }
+  }
+
+  /** Marks every study-set doc as "drills pushed" (cross-doc bulk push). */
+  recordReadingPushed(extra = {}, setDocIds) {
+    try {
+      const pushedAt = new Date().toISOString();
+      const ids = (setDocIds && setDocIds.length ? setDocIds : [null]);
+      ids.forEach((id) => this.recordReadingHistory(Object.assign({ id, drillsPushedAt: pushedAt }, extra)));
+    } catch (e) { /* best-effort */ }
+  }
+
   /** Keeps the set's live missed-terms count current with this doc's stars. */
   refreshStudySetMisses() {
     try {
@@ -1863,6 +1934,7 @@ export class DocumentDesk {
         this.dispatchReviewerImport(parsed);
         btnSnPush.innerHTML = '✓ <span>Pushed!</span>';
         setTimeout(() => { btnSnPush.innerHTML = '📥 <span>Push All Drills</span>'; }, 2200);
+        this.recordReadingHistory({ drillsPushedAt: new Date().toISOString() });
       });
     }
 
@@ -1877,6 +1949,14 @@ export class DocumentDesk {
         }
         try { ReadingTelemetry.log('cross_doc_push'); } catch (e) {}
         this.dispatchReviewerImport(questions);
+        // §12: mark every study-set doc as pushed so a restored backup shows it.
+        try {
+          let set = {};
+          try { set = JSON.parse(localStorage.getItem(STUDY_SET_KEY) || '{}') || {}; } catch (e) { set = {}; }
+          Object.keys(set).forEach((id) => {
+            this.recordReadingHistory({ id, filename: set[id].filename, termMisses: set[id].missedTerms, drillsPushedAt: new Date().toISOString() });
+          });
+        } catch (e) { /* best-effort */ }
         btnCrossDocPush.innerHTML = '✓ <span>Pushed!</span>';
         setTimeout(() => { btnCrossDocPush.innerHTML = '📥 <span>Push combined deck</span>'; }, 2200);
         showToast(`✓ ${questions.length} na-push na sa study set mo (1d / 3d / 7d). 🌿`, 'success');
@@ -1888,6 +1968,7 @@ export class DocumentDesk {
     if (btnSnMisses) {
       btnSnMisses.addEventListener('click', () => {
         if (this.termBankMisses.size === 0) return;
+        const missCount = this.termBankMisses.size;
         const parsed = this.buildMissedTermCards();
         this.dispatchReviewerImport(parsed);
         // Clear the stars — those terms are now loaded in the reviewer's Box 1.
@@ -1900,6 +1981,7 @@ export class DocumentDesk {
         this.updateMissedPushButton();
         btnSnMisses.innerHTML = '✓ <span>Pushed!</span>';
         setTimeout(() => { this.updateMissedPushButton(); }, 2200);
+        this.recordReadingHistory({ termMisses: missCount, drillsPushedAt: new Date().toISOString() });
         showToast('Na-push na sa reviewer — Box 1 na, 1d/3d/7d spaced na. 🌿', 'success');
       });
     }
@@ -2617,6 +2699,7 @@ export class DocumentDesk {
       this.currentAnalysis = analysis;
       this.recordStudySetEntry(analysis);
       this.bumpFatigueStats(); // §7.1: pacing nudge decided before render() so the header can show it
+      this.recordReadingHistory({ analyzedAt: analysis?.analyzedAt }); // §12: backup-able history
       this.activeSummaryType = analysis.source === 'QUICK_LOOK' ? 'quick' : type;
       this.activeSubTab = 'synthesis';
       this.currentSessionSavedAt = new Date().toISOString();
