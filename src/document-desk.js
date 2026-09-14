@@ -11,6 +11,7 @@ import { ReadingTelemetry } from './reading-telemetry.js';
 import { SyncManager } from './sync-manager.js';
 import { addAnalyzedDoc, crossDocStudyNext, studySetChip, STUDY_SET_KEY } from './study-set.js';
 import { bumpSessionStats, parseSessionStats, sessionWord, SESSION_STATS_KEY } from './session-stats.js';
+import { checkTermAnswer } from './term-quiz.js';
 
 export class DocumentDesk {
   static SESSIONS_KEY = 'pedagogo_reading_sessions';
@@ -1065,6 +1066,8 @@ export class DocumentDesk {
       if (/^Fill-in/i.test(label)) {
         const ansMatch = block.match(/\*\*Answer:\*\*\s*([^\n]+)/i);
         const whyMatch = block.match(/\*\*Why:\*\*\s*([\s\S]*?)(?=(?:\*\*(?:Question|Fill-in|Study Next)|$))/i);
+        const anchorMatch = block.match(/\*\*Anchor:\*\*\s*([^\n]+)/i);
+        const sourceMatch = block.match(/\*\*Source:\*\*\s*([^\n]+)/i);
         const snippet = (block.replace(/\*\*Answer:\*\*[\s\S]*$/, '').trim() || '').slice(0, 500);
         return {
           question: `${label}: ${snippet}`,
@@ -1073,6 +1076,8 @@ export class DocumentDesk {
           correctAnswer: ansMatch ? ansMatch[1].trim() : '',
           rationalization: whyMatch ? whyMatch[1].trim() : 'Recall the in-text meaning from the Term Bank.',
           explanation: whyMatch ? whyMatch[1].trim() : '',
+          hint: anchorMatch ? anchorMatch[1].trim() : '',
+          source: sourceMatch ? sourceMatch[1].trim() : '',
           options: [],
           cardKind: 'TERM_FILL_IN'
         };
@@ -1116,6 +1121,8 @@ export class DocumentDesk {
         correctAnswer: term,
         rationalization: `${meta.meaning || 'Recall the in-text meaning.'}${meta.anchor ? ' — ' + meta.anchor : ''}`,
         explanation: meta.meaning || '',
+        hint: meta.anchor || '',
+        source: meta.source || '',
         options: []
       });
     });
@@ -1369,8 +1376,9 @@ export class DocumentDesk {
       return `
         <div class="term-bank-row">
           <div class="term-bank-term">
-            <button type="button" class="btn-term-miss" data-term="${escTerm}" data-meaning="${this.escapeHtml(t.meaning)}" data-anchor="${this.escapeHtml(t.anchor)}" aria-pressed="false" title="Mark this term as a miss if you couldn't recall its meaning">☆</button>
+            <button type="button" class="btn-term-miss" data-term="${escTerm}" data-meaning="${this.escapeHtml(t.meaning)}" data-anchor="${this.escapeHtml(t.anchor)}" data-source="${this.escapeHtml(t.source)}" aria-pressed="false" title="Mark this term as a miss if you couldn't recall its meaning">☆</button>
             <span class="term-bank-term-label">${escTerm}</span>
+            <button type="button" class="btn-term-quiz" data-term="${escTerm}" data-meaning="${this.escapeHtml(t.meaning)}" data-anchor="${this.escapeHtml(t.anchor)}" aria-expanded="false" title="Quick check: type the term from its meaning">⚡ Quick check</button>
           </div>
           <div class="term-bank-meaning">${this.simpleMarkdown(t.meaning)}</div>
           <div class="term-bank-anchor">${this.simpleMarkdown(t.anchor)}</div>
@@ -1764,12 +1772,67 @@ export class DocumentDesk {
           btn.setAttribute('aria-pressed', 'false');
           btn.textContent = '☆';
         } else {
-          this.termBankMisses.set(term, { meaning: btn.dataset.meaning || '', anchor: btn.dataset.anchor || '' });
+          this.termBankMisses.set(term, { meaning: btn.dataset.meaning || '', anchor: btn.dataset.anchor || '', source: btn.dataset.source || '' });
           row.classList.add('term-bank-missed');
           btn.setAttribute('aria-pressed', 'true');
           btn.textContent = '★';
         }
         this.updateMissedPushButton();
+      });
+    });
+
+    // §8.4 — per-chunk quick check: one client-side fill-in per Term Bank term,
+    // with immediate reveal + self-judged feedback wired into the miss-star flow.
+    document.querySelectorAll('.btn-term-quiz').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const row = btn.closest('.term-bank-row');
+        if (!row) return;
+        const open = row.nextElementSibling;
+        if (open && open.classList.contains('term-quiz-box')) {
+          open.remove();
+          btn.setAttribute('aria-expanded', 'false');
+          return;
+        }
+        document.querySelectorAll('.term-quiz-box').forEach(b => b.remove());
+        document.querySelectorAll('.btn-term-quiz[aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+        const term = btn.dataset.term || '';
+        const meaning = btn.dataset.meaning || '';
+        const anchor = btn.dataset.anchor || '';
+        const box = document.createElement('div');
+        box.className = 'term-quiz-box';
+        box.innerHTML = `
+          <p class="term-quiz-prompt">⚡ Fill in the term: “${this.simpleMarkdown(meaning)}”</p>
+          <div class="term-quiz-controls">
+            <input type="text" class="term-quiz-input" aria-label="Type the term" placeholder="Type the term…" autocomplete="off" />
+            <button type="button" class="term-quiz-check">Check</button>
+          </div>
+          <div class="term-quiz-feedback" role="status"></div>`;
+        row.insertAdjacentElement('afterend', box);
+        btn.setAttribute('aria-expanded', 'true');
+        const input = box.querySelector('.term-quiz-input');
+        const feedback = box.querySelector('.term-quiz-feedback');
+        const run = () => {
+          const res = checkTermAnswer(input ? input.value : '', term);
+          if (res.correct) {
+            feedback.innerHTML = `✅ <strong>${this.escapeHtml(term)}</strong> — nailed it.${res.typo ? ' (close enough — typo forgiven)' : ''}`;
+            try { ReadingTelemetry.log('term_quiz_ok'); } catch (e) {}
+          } else {
+            feedback.innerHTML = `The term is <strong>${this.escapeHtml(term)}</strong>${anchor ? ` — 💡 ${this.escapeHtml(anchor)}` : ''} <button type="button" class="term-quiz-knew">I knew it</button> <button type="button" class="term-quiz-miss">★ Mark as miss</button>`;
+            box.querySelector('.term-quiz-knew')?.addEventListener('click', () => {
+              try { ReadingTelemetry.log('term_quiz_ok'); } catch (e) {}
+              feedback.innerHTML = `✅ Got it — <strong>${this.escapeHtml(term)}</strong> stays in your memory.`;
+            });
+            box.querySelector('.term-quiz-miss')?.addEventListener('click', () => {
+              const star = row.querySelector('.btn-term-miss');
+              if (star && star.getAttribute('aria-pressed') !== 'true') star.click();
+              try { ReadingTelemetry.log('term_quiz_miss'); } catch (e) {}
+              feedback.innerHTML = '⭐ Marked as a miss — push it to the Reviewer from the Study Next card.';
+            });
+          }
+        };
+        box.querySelector('.term-quiz-check')?.addEventListener('click', run);
+        input?.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); run(); } });
+        if (input) input.focus();
       });
     });
 

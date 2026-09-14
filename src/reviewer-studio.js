@@ -29,6 +29,21 @@ export class ReviewerStudio {
     5: { label: 'Mastered', interval: '30 days', icon: '🌲', color: '#3B6347', description: 'Monthly permanent recall' }
   };
 
+  /**
+   * §8.2 — SM-2 lite: pure transition for the drill's Review Again / Got It paths.
+   * Leitner boxes stay (1/3/7/14/30d). A card demoted twice in a row
+   * (stillHardStreak >= 2) is flagged to re-queue within the current session,
+   * so hard cards come back sooner. Pure — no DOM, no storage.
+   */
+  static nextStillHardState(card, action) {
+    const streak = Math.max(0, Number(card && card.stillHardStreak) || 0);
+    if (action === 'ReviewAgain') {
+      const nextStreak = streak + 1;
+      return { box: 1, streak: nextStreak, requeue: nextStreak >= 2 };
+    }
+    return { box: Math.min(5, ((card && card.box) || 1) + 1), streak: 0, requeue: false };
+  }
+
   static PPST_DOMAINS = [
     'Domain 1: Content Knowledge and Pedagogy',
     'Domain 2: Learning Environment',
@@ -51,6 +66,7 @@ export class ReviewerStudio {
     this.dailyDrillCurrentIndex = 0;
     this.dailyDrillRevealed = false;
     this.dailyDrillSelectedChoice = null;
+    this.dailyDrillHintUsed = false; // §8.1: memory-anchor hint consumed this card?
     this.dailyDrillStats = { promoted: 0, demoted: 0, totalSession: 0 };
 
     // Printable Paper Reviewer state
@@ -977,6 +993,7 @@ export class ReviewerStudio {
     this.dailyDrillCurrentIndex = 0;
     this.dailyDrillRevealed = false;
     this.dailyDrillSelectedChoice = null;
+    this.dailyDrillHintUsed = false;
     this.dailyDrillStats = { promoted: 0, demoted: 0, totalSession: this.dailyDrillDeck.length };
     this.activeMode = 'DAILY_DRILL';
     this.render();
@@ -1043,6 +1060,13 @@ export class ReviewerStudio {
               }).join('')}
             </div>
           ` : `
+            ${card.type === 'TERM_FILL_IN' && card.hint ? `
+              <div class="drill-hint-area">
+                ${this.dailyDrillHintUsed
+                  ? `<p class="drill-hint-text">💡 Memory anchor: <strong>${this.escapeHtml(card.hint)}</strong></p>`
+                  : `<button type="button" class="btn-drill-hint" id="btn-drill-hint">💡 Need a hint? (memory anchor)</button>`}
+              </div>
+            ` : ''}
             ${!this.dailyDrillRevealed ? `
               <div class="drill-reveal-prompt">
                 <p>Recall the pedagogical explanation, legal basis, or analogy mentally before revealing.</p>
@@ -1064,6 +1088,8 @@ export class ReviewerStudio {
                 ${card.rationalization ? `
                   <p class="feedback-rationalization">${this.escapeHtml(card.rationalization)}</p>
                 ` : ''}
+                ${card.hint ? `<p class="feedback-hint">💡 Memory anchor: <strong>${this.escapeHtml(card.hint)}</strong></p>` : ''}
+                ${card.source ? `<p class="feedback-source">📎 Source: ${this.escapeHtml(card.source)}</p>` : ''}
                 <div class="feedback-answer-markdown">
                   ${this.simpleMarkdown(card.back)}
                 </div>
@@ -1130,6 +1156,12 @@ export class ReviewerStudio {
       this.renderDailyDrillArena();
     });
 
+    // §8.1: memory-anchor hint (pre-reveal crutch — does NOT reveal the answer)
+    document.getElementById('btn-drill-hint')?.addEventListener('click', () => {
+      this.dailyDrillHintUsed = true;
+      this.renderDailyDrillArena();
+    });
+
     // "Got It!" Promotion Handler
     const handlePromote = () => {
       if (!this.dailyDrillRevealed) return;
@@ -1142,6 +1174,7 @@ export class ReviewerStudio {
       card.dueDate = nextDueDate;
       card.reviewCount = (card.reviewCount || 0) + 1;
       card.lastReviewedAt = new Date().toISOString();
+      card.stillHardStreak = 0; // §8.2: confident recall clears the still-hard streak
 
       // Update in main deck
       const match = this.cards.find(c => c.id === card.id);
@@ -1166,7 +1199,8 @@ export class ReviewerStudio {
     const handleDemote = () => {
       if (!this.dailyDrillRevealed) return;
       const oldBox = card.box || 1;
-      const nextBox = 1;
+      const hard = ReviewerStudio.nextStillHardState(card, 'ReviewAgain'); // §8.2 SM-2 lite
+      const nextBox = hard.box;
       const nextInterval = ReviewerStudio.INTERVALS[1];
       const nextDueDate = new Date(Date.now() + nextInterval).toISOString();
 
@@ -1174,6 +1208,7 @@ export class ReviewerStudio {
       card.dueDate = nextDueDate;
       card.reviewCount = (card.reviewCount || 0) + 1;
       card.lastReviewedAt = new Date().toISOString();
+      card.stillHardStreak = hard.streak;
 
       // Update in main deck
       const match = this.cards.find(c => c.id === card.id);
@@ -1182,6 +1217,16 @@ export class ReviewerStudio {
         match.dueDate = nextDueDate;
         match.reviewCount = card.reviewCount;
         match.lastReviewedAt = card.lastReviewedAt;
+        match.stillHardStreak = hard.streak;
+      }
+
+      // §8.2: marked "Still hard" twice in a row → it comes back sooner:
+      // re-join this session a few cards ahead instead of waiting a day.
+      if (hard.requeue && this.dailyDrillCurrentIndex < this.dailyDrillDeck.length - 1) {
+        const requeueAt = Math.min(this.dailyDrillDeck.length, this.dailyDrillCurrentIndex + 4);
+        this.dailyDrillDeck.splice(requeueAt, 0, card);
+        this.dailyDrillStats.totalSession = Math.max(this.dailyDrillStats.totalSession, this.dailyDrillDeck.length);
+        showToast('🌱 Still hard — it will circle back later this session.', 'info');
       }
 
       this.logReview(card.id, 'ReviewAgain', oldBox, nextBox);
@@ -1191,6 +1236,7 @@ export class ReviewerStudio {
       this.dailyDrillCurrentIndex++;
       this.dailyDrillRevealed = false;
       this.dailyDrillSelectedChoice = null;
+      this.dailyDrillHintUsed = false; // §8.1: fresh attempt on the next card
       this.render();
     };
 
@@ -2673,6 +2719,8 @@ export class ReviewerStudio {
         correctAnswer: isTermDrill
           ? (q.answer || q.correctAnswer || '').trim()
           : (q.correctAnswer || q.answer || 'A').trim().toUpperCase(),
+        hint: isTermDrill ? (q.hint || '') : '',     // §8.1: memory anchor
+        source: isTermDrill ? (q.source || '') : '', // §8.1: citation
         rationalization: q.rationalization || q.explanation || '',
         box: 1,
         reviewCount: 0,

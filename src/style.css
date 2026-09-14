@@ -4008,6 +4008,102 @@ body.dark-mode .contrastive-matrix-table tr:nth-child(even) {
   border-color: var(--sage-primary);
 }
 
+/* §8.1 — memory-anchor hint affordance in the drill arena */
+.drill-hint-area {
+  margin: 10px 0;
+  text-align: center;
+}
+.btn-drill-hint {
+  border: 1px dashed var(--honey-tertiary);
+  background: transparent;
+  color: var(--terracotta-text);
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  cursor: pointer;
+  transition: var(--transition);
+}
+.btn-drill-hint:hover {
+  background: var(--honey-light);
+}
+.drill-hint-text {
+  font-size: 12.5px;
+  color: var(--terracotta-text);
+  margin: 0;
+}
+.feedback-hint,
+.feedback-source {
+  font-size: 12.5px;
+  margin: 6px 0 0;
+  color: var(--text-muted);
+}
+
+/* §8.4 — per-chunk quick check (fill-in with immediate reveal) */
+.term-quiz-box {
+  margin: 4px 0 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--sage-primary);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+.term-quiz-prompt {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: var(--sage-text);
+}
+.term-quiz-controls {
+  display: flex;
+  gap: 8px;
+}
+.term-quiz-input {
+  flex: 1;
+  padding: 6px 10px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  background: var(--surface-subtle);
+  color: inherit;
+}
+.term-quiz-check {
+  border: 1px solid var(--sage-primary);
+  background: var(--sage-light);
+  color: var(--sage-text);
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: var(--transition);
+}
+.term-quiz-check:hover {
+  background: var(--sage-primary);
+  color: #fff;
+}
+.term-quiz-feedback {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+.term-quiz-knew {
+  border: 1px solid var(--sage-primary);
+  background: transparent;
+  color: var(--sage-text);
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  cursor: pointer;
+}
+.term-quiz-miss {
+  border: 1px solid var(--honey-tertiary);
+  background: var(--honey-light);
+  color: var(--terracotta-text);
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  cursor: pointer;
+  margin-left: 6px;
+}
+
 /* Verbatim Panel */
 .verbatim-view-toggle {
   display: inline-flex;
