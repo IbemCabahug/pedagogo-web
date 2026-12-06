@@ -3,10 +3,10 @@
  */
 import { escapeHtml } from '../../utils/sanitize.js';
 
-function kindBadge(taskKind) {
-  if (taskKind === 'lab_prep') return '<span class="pill pill-warn">Pre-Lab Prep</span>';
-  if (taskKind === 'lab_report') return '<span class="pill pill-violet">Lab Report</span>';
-  return '<span class="pill pill-info">Study Task</span>';
+function kindLabel(taskKind) {
+  if (taskKind === 'lab_prep') return '<span class="meta-tag-warn">Pre-Lab Prep</span>';
+  if (taskKind === 'lab_report') return '<span class="meta-tag-info">Lab Report</span>';
+  return '<span>Study Task</span>';
 }
 
 export function renderTasksView(state, ctx) {
@@ -43,11 +43,13 @@ export function renderTasksView(state, ctx) {
             return `
               <div class="slot-card" style="${t.completed ? 'opacity:0.72;' : ''}">
                 <div class="slot-meta">
-                  <div class="row">
-                    <span class="pill pill-green">${escapeHtml(subj?.code || t.subjectCode || 'Science')}</span>
-                    ${kindBadge(t.taskKind)}
-                    ${t.dueAt ? `<span class="pill pill-info tabular">Due ${escapeHtml(String(t.dueAt).slice(0, 10))}</span>` : ''}
-                    <span class="muted tabular">${Number(t.estimatedMinutes || 20)} min</span>
+                  <div class="meta-line tabular">
+                    <span class="meta-accent">${escapeHtml(subj?.code || t.subjectCode || 'Science')}</span>
+                    <span>·</span>
+                    ${kindLabel(t.taskKind)}
+                    ${t.dueAt ? `<span>·</span><span>Due ${escapeHtml(String(t.dueAt).slice(0, 10))}</span>` : ''}
+                    <span>·</span>
+                    <span>${Number(t.estimatedMinutes || 20)} min</span>
                   </div>
                   <h3 style="${t.completed ? 'text-decoration:line-through;' : ''}">${escapeHtml(t.title)}</h3>
                   ${t.notes ? `<p class="muted">${escapeHtml(t.notes)}</p>` : ''}

@@ -197,12 +197,16 @@ test('idb-store & wipeBrowserData: clearAllData clears all 8 stores and unregist
   assert.equal(afterWipe.syncMeta.pairedAt, null);
 });
 
-test('showcase-view & entry hygiene: zero personal names, no static app.js/SW in entry, noindex & vercel proxy present', () => {
+test('showcase-view & entry hygiene: zero personal names, zero AI-slop copy/dark-toggle, no static app.js/SW in entry, noindex & vercel proxy present', () => {
   for (const tab of SHOWCASE_TABS) {
-    const html = renderShowcaseMarkup({ activeTab: tab.id, isDark: false });
-    assert.match(html, /Unlock with The Nest/);
+    const html = renderShowcaseMarkup({ activeTab: tab.id });
+    assert.match(html, /Sign in with The Nest/);
+    assert.match(html, /Connect your phone/);
     assert.equal(/thea|nhovem|mabolo/i.test(html), false, `Personal or school leakage in showcase tab ${tab.id}`);
     assert.equal(/guest mode|continue offline without/i.test(html), false, 'Must not expose any guest/local bypass');
+    assert.equal(/switch color theme|dark mode|light mode/i.test(html), false, 'Showcase header must not render a dark-mode toggle button');
+    const unlockMatches = html.match(/\bunlock\b/gi) || [];
+    assert.equal(unlockMatches.length, 0, `Avoid repeated "unlock" filler in showcase tab ${tab.id}`);
     assert.equal(html.includes('—'), false, `Avoid em-dashes in showcase tab ${tab.id}`);
   }
 

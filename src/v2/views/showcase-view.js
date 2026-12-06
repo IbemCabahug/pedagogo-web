@@ -1,21 +1,22 @@
 /**
- * Pedagogo Desk V2 — Public Showcase Landing Page & Nest Pairing Unlock Modal
+ * Pedagogo Desk V2 — Public Showcase Landing Page & Nest Phone-Code Dialog
  *
- * Privacy & security invariants:
- * - Contains ZERO personal names, ZERO school info, and ZERO real study records.
- * - Provides NO guest/local bypass: unlocking requires a live 5-minute 6-char code
- *   generated from The Nest Android app (Study Hub -> Connect Laptop).
- * - Loaded strictly by `entry.js` BEFORE `app.js` or `./sw.js` are ever fetched.
+ * Design & privacy invariants:
+ * - Zero personal names, zero school names, zero real study records.
+ * - Zero dark-mode toggle button in the header (follows OS `prefers-color-scheme` automatically).
+ * - Concrete, factual copy with zero repeated buzzwords or marketing filler.
+ * - Provides NO guest/local bypass: opening the workspace requires a 5-minute 6-char code
+ *   generated in The Nest Android app (Study Hub -> Connect Laptop).
  */
 
 import { escapeHtml } from '../../utils/sanitize.js';
 
 export const SHOWCASE_TABS = [
-  { id: 'today', label: "Today's Study" },
+  { id: 'today', label: 'Daily Plan' },
   { id: 'labs', label: 'Lab Prep & Reports' },
-  { id: 'science', label: 'Periodic Table & Formulas' },
+  { id: 'science', label: 'Periodic Table' },
   { id: 'studio', label: 'Reviewer Studio' },
-  { id: 'lesson', label: '7Es Demo Lesson' },
+  { id: 'lesson', label: '7Es Lesson Sheet' },
 ];
 
 function renderPreviewPanel(tabId) {
@@ -23,22 +24,22 @@ function renderPreviewPanel(tabId) {
     return `
       <div class="sc-preview-split">
         <div class="sc-preview-col">
-          <h3 class="sc-preview-heading">Pre-lab safety readiness</h3>
-          <p class="muted">Review apparatus, PPE, and disposal steps before stepping into the laboratory.</p>
+          <h3 class="sc-preview-heading">Pre-lab safety checklist</h3>
+          <p class="muted">Confirm PPE, reagent molarities, and disposal benches before lab starts.</p>
           <ul class="sc-check-list">
-            <li>Safety goggles and closed-toe shoes verified</li>
-            <li>Reagent bottles checked for molarity and hazard labels</li>
-            <li>Acid neutralization and glassware disposal bench located</li>
-            <li>Sample titration data table prepared in lab notebook</li>
+            <li>Safety goggles, lab coat, and closed-toe shoes packed</li>
+            <li>0.10 M NaOH standard and phenolphthalein labels verified</li>
+            <li>Acid neutralization and broken-glass container located</li>
+            <li>Three-trial titration table ruled in lab notebook</li>
           </ul>
         </div>
         <div class="sc-preview-col sc-preview-divider">
-          <h3 class="sc-preview-heading">Structured IMRAD lab report</h3>
-          <p class="muted">Draft observations offline and print cleanly to PDF when complete.</p>
+          <h3 class="sc-preview-heading">IMRAD lab report draft</h3>
+          <p class="muted">Write observations in IndexedDB offline and print to PDF when finished.</p>
           <dl class="sc-spec-list">
-            <div><dt>Title &amp; Purpose</dt><dd>Acid-Base Titration of Unknown Vinegar Concentration</dd></div>
-            <div><dt>Materials &amp; Method</dt><dd>25 mL burette, 0.10 M NaOH standard, phenolphthalein indicator</dd></div>
-            <div><dt>Results &amp; Error Check</dt><dd>Mean titer 14.20 mL across 3 concordant trials (tabular precision)</dd></div>
+            <div><dt>Experiment</dt><dd>Acid-Base Titration of Commercial Vinegar</dd></div>
+            <div><dt>Apparatus</dt><dd>25 mL burette, 250 mL Erlenmeyer flask, white tile</dd></div>
+            <div><dt>Recorded titer</dt><dd class="tabular">14.20 mL mean across 3 concordant trials</dd></div>
           </dl>
         </div>
       </div>
@@ -57,8 +58,8 @@ function renderPreviewPanel(tabId) {
     return `
       <div class="sc-preview-split">
         <div class="sc-preview-col">
-          <h3 class="sc-preview-heading">Offline 118-element IUPAC lookup</h3>
-          <p class="muted">Search by symbol, element name, or chemical family with zero internet required.</p>
+          <h3 class="sc-preview-heading">118 IUPAC elements stored locally</h3>
+          <p class="muted">Filter by atomic number, symbol, name, or family with no internet connection.</p>
           <div class="sc-elem-grid" aria-label="Sample periodic elements">
             ${sampleElements
               .map(
@@ -74,17 +75,17 @@ function renderPreviewPanel(tabId) {
           </div>
         </div>
         <div class="sc-preview-col sc-preview-divider">
-          <h3 class="sc-preview-heading">Molar mass &amp; equation rendering</h3>
-          <p class="muted">Check stoichiometry, unit conversions, and physical laws while studying.</p>
+          <h3 class="sc-preview-heading">Molar mass &amp; SI conversions</h3>
+          <p class="muted">Check compound masses, Kelvin offsets, and standard constants while solving.</p>
           <div class="formula-callout" style="margin:6px 0;">
             <span class="math-expr">PV = nRT</span>
           </div>
           <div class="sc-calc-row">
-            <span>Sample molar mass: <strong>NaCl</strong></span>
+            <span>Molar mass of <strong>NaCl</strong></span>
             <strong class="tabular">58.44 g/mol</strong>
           </div>
           <div class="sc-calc-row">
-            <span>Temperature conversion: <strong>25 °C</strong></span>
+            <span>Temperature <strong>25 °C</strong></span>
             <strong class="tabular">298.15 K</strong>
           </div>
         </div>
@@ -96,24 +97,24 @@ function renderPreviewPanel(tabId) {
     return `
       <div class="sc-preview-split">
         <div class="sc-preview-col">
-          <h3 class="sc-preview-heading">Source-anchored reviewers</h3>
-          <p class="muted">Extract key terms and equations from DOCX, PPTX, or PDF decks locally in the browser.</p>
-          <div class="sc-note-excerpt">
-            <p><strong>Ideal Gas Law</strong> relates pressure, volume, moles, and Kelvin temperature in one expression. <span class="source-pill">Slide 4</span></p>
+          <h3 class="sc-preview-heading">Lecture notes with slide citations</h3>
+          <p class="muted">Extract text and formulas from DOCX, PPTX, or PDF files locally inside your browser.</p>
+          <div class="sc-note-excerpt prose-body">
+            <p><strong>Ideal Gas Law</strong> links pressure, volume, moles, and Kelvin temperature in one expression. <span class="source-pill">Slide 4</span></p>
             <div class="formula-callout"><span class="math-expr">PV = nRT &nbsp;&nbsp; (R = 0.0821 L·atm/mol·K)</span></div>
-            <p class="muted">Always convert Celsius readings to Kelvin before substituting into gas law problems.</p>
+            <p class="muted">Convert Celsius readings to Kelvin before substituting into gas equations.</p>
           </div>
         </div>
         <div class="sc-preview-col sc-preview-divider">
-          <h3 class="sc-preview-heading">Active recall &amp; spaced practice</h3>
-          <p class="muted">Turn reviewer formulas into quick recall drills and lab practical prompts.</p>
+          <h3 class="sc-preview-heading">Recall &amp; practical prompts</h3>
+          <p class="muted">Turn saved equations and specimen notes into short active-recall cards.</p>
           <div class="sc-recall-item">
-            <span class="muted">Prompt</span>
-            <strong>Why must temperature be expressed in Kelvin for Charles's Law?</strong>
+            <span class="muted">Question</span>
+            <strong>Why must temperature use Kelvin in Charles's Law?</strong>
           </div>
           <div class="sc-recall-item">
-            <span class="muted">Key check</span>
-            <span>Absolute zero (0 K) prevents negative or zero denominators in V<sub>1</sub>/T<sub>1</sub> = V<sub>2</sub>/T<sub>2</sub>.</span>
+            <span class="muted">Answer</span>
+            <span>Absolute zero (0 K) avoids negative or zero denominators in V<sub>1</sub>/T<sub>1</sub> = V<sub>2</sub>/T<sub>2</sub>.</span>
           </div>
         </div>
       </div>
@@ -122,18 +123,18 @@ function renderPreviewPanel(tabId) {
 
   if (tabId === 'lesson') {
     const stages = [
-      { stage: 'Elicit', detail: 'Quick diagnostic question on crisp vs wilted lettuce leaves in water.' },
-      { stage: 'Engage', detail: 'Predict what happens to potato strips placed in pure water vs salt solution.' },
-      { stage: 'Explore', detail: 'Measure mass change after 20 minutes and record results in pairs.' },
-      { stage: 'Explain', detail: 'Connect semi-permeable membranes and water potential to student data.' },
-      { stage: 'Elaborate', detail: 'Relate osmosis to intravenous saline solutions and plant turgor pressure.' },
-      { stage: 'Evaluate & Extend', detail: 'Short exit check plus home kitchen observation activity.' },
+      { stage: 'Elicit', detail: 'Ask why wilted lettuce leaves turn crisp again in cold water.' },
+      { stage: 'Engage', detail: 'Predict mass change of potato strips in distilled water vs 10% brine.' },
+      { stage: 'Explore', detail: 'Weigh strips before and after 20 minutes and chart class readings.' },
+      { stage: 'Explain', detail: 'Link semi-permeable membranes and water potential to the data.' },
+      { stage: 'Elaborate', detail: 'Connect osmotic balance to IV saline solutions and plant turgor.' },
+      { stage: 'Evaluate & Extend', detail: '5-item exit ticket plus a kitchen salt-curing observation sheet.' },
     ];
     return `
       <div class="sc-lesson-grid">
         <div class="sc-lesson-head">
           <h3 class="sc-preview-heading">7Es Science Demo Lesson: Osmosis in Plant Cells</h3>
-          <p class="muted">Structured for practice teaching, instructional materials planning, and clean print-to-PDF handouts.</p>
+          <p class="muted">Formatted for practice teaching, materials checklists, and clean print-to-PDF handouts.</p>
         </div>
         <ol class="sc-7e-list">
           ${stages
@@ -154,39 +155,39 @@ function renderPreviewPanel(tabId) {
   return `
     <div class="sc-preview-split">
       <div class="sc-preview-col">
-        <h3 class="sc-preview-heading">Calm daily study focus</h3>
-        <p class="muted">Three focused blocks paced against your daily study cap, with quiet hours built in.</p>
+        <h3 class="sc-preview-heading">Three study blocks, capped at 120 minutes</h3>
+        <p class="muted">Paced against upcoming exam dates with quiet hours from 22:00 to 07:00.</p>
         <div class="sc-slot-list">
           <div class="sc-slot-row">
             <div>
-              <strong>General Chemistry: Gas Laws drill</strong>
-              <div class="muted">Practice 6 worked problems and verify Kelvin conversions</div>
+              <strong>General Chemistry: 6 gas-law problems</strong>
+              <div class="muted">Worked examples with Kelvin and atm-to-kPa checks</div>
             </div>
             <span class="sc-slot-time tabular">25 min</span>
           </div>
           <div class="sc-slot-row">
             <div>
-              <strong>Cell Biology: Pre-lab microscope checklist</strong>
-              <div class="muted">Review wet-mount staining steps before afternoon laboratory</div>
+              <strong>Cell Biology: Wet-mount microscope prep</strong>
+              <div class="muted">Review methylene blue staining steps before 1:30 PM lab</div>
             </div>
             <span class="sc-slot-time tabular">15 min</span>
           </div>
           <div class="sc-slot-row">
             <div>
-              <strong>Physics Optics: Ray diagram reviewer</strong>
-              <div class="muted">Summarize concave mirror focal rules from lecture slides</div>
+              <strong>Physics Optics: Concave mirror ray diagrams</strong>
+              <div class="muted">Summarize focal-point rules from lecture slides 12 to 18</div>
             </div>
             <span class="sc-slot-time tabular">20 min</span>
           </div>
         </div>
       </div>
       <div class="sc-preview-col sc-preview-divider">
-        <h3 class="sc-preview-heading">Built to keep study calm</h3>
-        <p class="muted">Offline-first IndexedDB storage keeps every reviewer and schedule available even with weak campus Wi-Fi.</p>
+        <h3 class="sc-preview-heading">Stored in this browser, backed up encrypted</h3>
+        <p class="muted">Reviewers and schedules stay readable in IndexedDB when campus Wi-Fi drops.</p>
         <dl class="sc-spec-list">
-          <div><dt>Daily study cap</dt><dd class="tabular">120 minutes balanced across priority subjects</dd></div>
-          <div><dt>Quiet hours</dt><dd class="tabular">22:00 to 07:00 protected for rest</dd></div>
-          <div><dt>Cloud sync</dt><dd>Private delta sync exclusively through The Nest</dd></div>
+          <div><dt>Local storage</dt><dd>IndexedDB across 8 object stores with AES-256-GCM .pedagogo.enc export</dd></div>
+          <div><dt>Quiet hours</dt><dd class="tabular">22:00 to 07:00 protected for sleep</dd></div>
+          <div><dt>Sync scope</dt><dd>HttpOnly session cookie paired to The Nest only</dd></div>
         </dl>
       </div>
     </div>
@@ -195,7 +196,6 @@ function renderPreviewPanel(tabId) {
 
 export function renderShowcaseMarkup({
   activeTab = 'today',
-  isDark = false,
   notice = '',
 } = {}) {
   const safeTab = SHOWCASE_TABS.some((t) => t.id === activeTab) ? activeTab : 'today';
@@ -221,11 +221,8 @@ export function renderShowcaseMarkup({
             <span class="sc-brand-name">Pedagogo Desk</span>
           </div>
           <div class="sc-header-actions">
-            <button type="button" class="btn btn-sm" id="sc-theme-toggle" aria-label="Switch color theme">
-              ${isDark ? 'Light Mode' : 'Dark Mode'}
-            </button>
-            <button type="button" class="btn btn-primary btn-sm" data-open-unlock>
-              Unlock with The Nest
+            <button type="button" class="btn btn-primary btn-sm" data-open-connect>
+              Sign in with The Nest
             </button>
           </div>
         </div>
@@ -233,15 +230,15 @@ export function renderShowcaseMarkup({
 
       <main class="sc-main">
         <section class="sc-hero" aria-labelledby="sc-hero-title">
-          <h1 id="sc-hero-title" class="sc-hero-title">A calm study desk for future science educators</h1>
+          <h1 id="sc-hero-title" class="sc-hero-title">A quiet study desk for science majors</h1>
           <p class="sc-hero-copy">
-            Organize reviewers, drill science formulas, prepare lab reports, and outline 7Es demo lessons offline. Synced privately through The Nest.
+            Keep lecture reviewers, 118 IUPAC elements, lab safety checklists, and 7Es demo lesson sheets offline in your browser, synced only through The Nest.
           </p>
           <div class="sc-hero-cta">
-            <button type="button" class="btn btn-primary sc-cta-btn" data-open-unlock>
-              Unlock with The Nest
+            <button type="button" class="btn btn-primary sc-cta-btn" data-open-connect>
+              Connect your phone
             </button>
-            <p class="sc-private-note">Private workspace. Access requires a paired phone in The Nest.</p>
+            <p class="sc-private-note">Private notebook. Public sign-up is disabled.</p>
           </div>
           ${
             notice
@@ -250,13 +247,13 @@ export function renderShowcaseMarkup({
           }
         </section>
 
-        <section class="sc-stage-wrap" aria-label="Workspace preview">
+        <section class="sc-stage-wrap" aria-label="Sample study desk views">
           <div class="sc-stage">
             <div class="sc-stage-bar">
-              <div class="seg-tabs" role="tablist" aria-label="Workspace preview sections">
+              <div class="seg-tabs" role="tablist" aria-label="Sample desk sections">
                 ${tabsHtml}
               </div>
-              <span class="sc-sample-caption">Interactive sample preview</span>
+              <span class="sc-sample-caption">Sample textbook data</span>
             </div>
             <div
               class="sc-stage-body"
@@ -270,19 +267,19 @@ export function renderShowcaseMarkup({
         </section>
 
         <section class="sc-access" aria-labelledby="sc-access-title">
-          <h2 id="sc-access-title">Unlock from your phone in three steps</h2>
+          <h2 id="sc-access-title">How to connect from The Nest</h2>
           <ol class="sc-steps">
             <li>
-              <strong>Open The Nest on your phone</strong>
-              <p class="muted">Sign in to your Nest space on Android. Master keys are never entered in a web browser.</p>
+              <strong>Open The Nest on Android</strong>
+              <p class="muted">Your 6-word Nest key stays on your phone and is never typed into a web browser.</p>
             </li>
             <li>
-              <strong>Create a temporary 6-character code</strong>
-              <p class="muted">Go to Study Hub and select Connect Laptop to generate a single-use code valid for 5 minutes.</p>
+              <strong>Open Study Hub and tap Connect Laptop</strong>
+              <p class="muted">Generate a single-use 6-character code that expires after 5 minutes.</p>
             </li>
             <li>
-              <strong>Enter the code on this browser</strong>
-              <p class="muted">Your browser stays paired for offline study and can be disconnected or wiped anytime from Settings.</p>
+              <strong>Enter the code on this laptop</strong>
+              <p class="muted">The browser stays paired for up to 30 days of offline study and can be wiped anytime in Settings.</p>
             </li>
           </ol>
         </section>
@@ -291,7 +288,7 @@ export function renderShowcaseMarkup({
       <footer class="sc-footer">
         <div class="sc-footer-inner">
           <span>Pedagogo Desk</span>
-          <span class="muted">Private companion to The Nest · Offline-first study workspace</span>
+          <span class="muted">Private companion to The Nest · Offline IndexedDB storage</span>
         </div>
       </footer>
     </div>
@@ -302,17 +299,14 @@ export function mountPublicShowcase({
   rootEl,
   modalRoot,
   notice = '',
-  isDark = false,
-  onToggleTheme = null,
-  onUnlock = null,
+  onConnect = null,
 } = {}) {
   let activeTab = 'today';
-  let currentDark = Boolean(isDark);
   let modalOpen = false;
   let submitting = false;
   let lastTriggerEl = null;
 
-  const closeUnlockModal = () => {
+  const closeConnectModal = () => {
     if (!modalRoot) return;
     modalOpen = false;
     modalRoot.hidden = true;
@@ -323,20 +317,20 @@ export function mountPublicShowcase({
     }
   };
 
-  const openUnlockModal = (triggerEl = null) => {
+  const openConnectModal = (triggerEl = null) => {
     if (!modalRoot) return;
     lastTriggerEl = triggerEl || document.activeElement;
     modalOpen = true;
-    modalRoot.setAttribute('aria-labelledby', 'unlock-modal-title');
+    modalRoot.setAttribute('aria-labelledby', 'connect-modal-title');
     modalRoot.hidden = false;
     modalRoot.innerHTML = `
       <div class="modal-panel sc-unlock-modal" role="document">
         <div class="row-between">
-          <h2 id="unlock-modal-title">Unlock with The Nest</h2>
-          <button type="button" class="btn btn-sm" id="btn-unlock-close" aria-label="Close unlock dialog">Close</button>
+          <h2 id="connect-modal-title">Enter phone code</h2>
+          <button type="button" class="btn btn-sm" id="btn-unlock-close" aria-label="Close pairing dialog">Close</button>
         </div>
         <p class="muted">
-          Open <strong>Study Hub -&gt; Connect Laptop</strong> in The Nest Android app and enter the temporary 6-character code below.
+          In The Nest Android app, open <strong>Study Hub -&gt; Connect Laptop</strong> and enter the 6-character code below.
         </p>
         <form id="form-nest-unlock" class="stack" novalidate>
           <div class="field">
@@ -354,7 +348,7 @@ export function mountPublicShowcase({
             >
           </div>
           <div class="field">
-            <label for="unlock-label-input">Browser name (optional)</label>
+            <label for="unlock-label-input">Laptop label (optional)</label>
             <input
               id="unlock-label-input"
               class="input"
@@ -366,7 +360,7 @@ export function mountPublicShowcase({
           <div id="unlock-error" class="notice-warn" role="alert" hidden></div>
           <div class="row" style="justify-content:flex-end;margin-top:4px;">
             <button type="button" class="btn" id="btn-unlock-cancel">Cancel</button>
-            <button type="submit" class="btn btn-primary" id="btn-unlock-submit">Unlock Workspace</button>
+            <button type="submit" class="btn btn-primary" id="btn-unlock-submit">Open Desk</button>
           </div>
         </form>
       </div>
@@ -384,8 +378,8 @@ export function mountPublicShowcase({
       if (errorBox) errorBox.hidden = true;
     });
 
-    modalRoot.querySelector('#btn-unlock-close')?.addEventListener('click', closeUnlockModal);
-    modalRoot.querySelector('#btn-unlock-cancel')?.addEventListener('click', closeUnlockModal);
+    modalRoot.querySelector('#btn-unlock-close')?.addEventListener('click', closeConnectModal);
+    modalRoot.querySelector('#btn-unlock-cancel')?.addEventListener('click', closeConnectModal);
 
     form?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -393,7 +387,7 @@ export function mountPublicShowcase({
       const rawCode = String(codeInput?.value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
       if (rawCode.length < 6) {
         if (errorBox) {
-          errorBox.textContent = 'Enter the 6-character pairing code from The Nest Study Hub.';
+          errorBox.textContent = 'Enter the 6-character code from Study Hub -> Connect Laptop.';
           errorBox.hidden = false;
         }
         codeInput?.focus();
@@ -404,21 +398,21 @@ export function mountPublicShowcase({
       if (errorBox) errorBox.hidden = true;
       if (submitBtn) {
         submitBtn.disabled = true;
-        submitBtn.textContent = 'Unlocking...';
+        submitBtn.textContent = 'Connecting...';
       }
 
       try {
-        await onUnlock?.(rawCode, String(labelInput?.value || '').trim() || 'Laptop Browser');
-        closeUnlockModal();
+        await onConnect?.(rawCode, String(labelInput?.value || '').trim() || 'Laptop Browser');
+        closeConnectModal();
       } catch (err) {
         if (errorBox) {
           errorBox.textContent =
-            err?.message || 'That code could not be verified. Check the code or generate a new one in The Nest.';
+            err?.message || 'That code could not be verified. Check the characters or generate a fresh one in The Nest.';
           errorBox.hidden = false;
         }
         if (submitBtn) {
           submitBtn.disabled = false;
-          submitBtn.textContent = 'Unlock Workspace';
+          submitBtn.textContent = 'Open Desk';
         }
       } finally {
         submitting = false;
@@ -429,7 +423,7 @@ export function mountPublicShowcase({
   const onKeyDown = (e) => {
     if (!modalOpen) return;
     if (e.key === 'Escape' && !submitting) {
-      closeUnlockModal();
+      closeConnectModal();
       return;
     }
     if (e.key === 'Tab' && modalRoot) {
@@ -451,7 +445,7 @@ export function mountPublicShowcase({
 
   const onBackdropClick = (e) => {
     if (e.target === modalRoot && modalOpen && !submitting) {
-      closeUnlockModal();
+      closeConnectModal();
     }
   };
 
@@ -462,7 +456,6 @@ export function mountPublicShowcase({
     if (!rootEl) return;
     rootEl.innerHTML = renderShowcaseMarkup({
       activeTab,
-      isDark: currentDark,
       notice,
     });
 
@@ -487,14 +480,8 @@ export function mountPublicShowcase({
       });
     });
 
-    rootEl.querySelectorAll('[data-open-unlock]').forEach((btn) => {
-      btn.addEventListener('click', () => openUnlockModal(btn));
-    });
-
-    rootEl.querySelector('#sc-theme-toggle')?.addEventListener('click', () => {
-      currentDark = !currentDark;
-      onToggleTheme?.(currentDark ? 'dark' : 'light');
-      render();
+    rootEl.querySelectorAll('[data-open-connect]').forEach((btn) => {
+      btn.addEventListener('click', () => openConnectModal(btn));
     });
   };
 
@@ -502,7 +489,7 @@ export function mountPublicShowcase({
 
   return {
     destroy() {
-      closeUnlockModal();
+      closeConnectModal();
       window.removeEventListener('keydown', onKeyDown);
       modalRoot?.removeEventListener('click', onBackdropClick);
     },

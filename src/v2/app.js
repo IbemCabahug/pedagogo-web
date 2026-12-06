@@ -154,16 +154,20 @@ class PedagogoV2App {
     }
   }
 
-  applyTheme(mode) {
-    const dark = mode === 'dark';
-    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) metaTheme.setAttribute('content', dark ? '#171321' : '#15803D');
-    try {
-      localStorage.setItem('pedagogo_theme', dark ? 'dark' : 'light');
-    } catch {
-      // Ignore storage restriction
+  applyTheme(mode = 'auto') {
+    const clean = mode === 'dark' || mode === 'light' ? mode : 'auto';
+    if (clean === 'auto') {
+      document.documentElement.removeAttribute('data-theme');
+    } else {
+      document.documentElement.setAttribute('data-theme', clean);
     }
+    const osDark =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const isDark = clean === 'dark' || (clean === 'auto' && osDark);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', isDark ? '#171613' : '#F5F2EB');
   }
 
   toast(message) {
@@ -232,8 +236,6 @@ class PedagogoV2App {
     else if (this.activeView === 'practice') mainHtml = renderPracticeView(this.state, this.ctx);
     else if (this.activeView === 'lesson') mainHtml = renderLessonView(this.state, this.ctx);
 
-    const isDark = this.state.profile.themeMode === 'dark';
-
     root.innerHTML = `
       <div class="app-shell">
         <aside class="sidebar ${this.sidebarOpen ? 'open' : ''}" aria-label="Primary navigation">
@@ -242,7 +244,7 @@ class PedagogoV2App {
               <span class="brand-dot" aria-hidden="true"></span>
               <span>Pedagogo Desk</span>
             </div>
-            <div class="brand-sub">${escapeHtml(this.degreeLabel(this.state.profile.degreeTrack))} · Student Mode</div>
+            <div class="brand-sub">${escapeHtml(this.degreeLabel(this.state.profile.degreeTrack))}</div>
           </div>
 
           <nav class="nav-list">${navHtml}</nav>
@@ -250,7 +252,7 @@ class PedagogoV2App {
           <div class="sidebar-utilities">
             <button type="button" class="btn btn-soft btn-sm" data-action="open-science-ref">Science Reference</button>
             <button type="button" class="btn btn-sm" data-action="open-search-modal">Search (Ctrl+K)</button>
-            <button type="button" class="btn btn-sm" data-action="open-focus-modal">Focus &amp; Calm</button>
+            <button type="button" class="btn btn-sm" data-action="open-focus-modal">Focus Session</button>
             <button type="button" class="btn btn-sm" data-action="open-settings-modal">Sync, Backup &amp; Settings</button>
           </div>
         </aside>
@@ -265,7 +267,6 @@ class PedagogoV2App {
               </button>
             </div>
             <div class="topbar-right">
-              <button type="button" class="btn btn-sm" data-action="toggle-theme" aria-label="Toggle dark study mode">${isDark ? 'Light Mode' : 'Dark Study Mode'}</button>
               <button type="button" class="btn btn-soft btn-sm" data-action="sync-now">Sync</button>
             </div>
           </header>
@@ -2110,7 +2111,7 @@ class PedagogoV2App {
       </section>
 
       <form id="form-settings-profile" class="stack" style="padding:12px;border:1px solid var(--nest-border);border-radius:14px;">
-        <h3>2. Profile, Rest Cap &amp; Privacy</h3>
+        <h3>2. Profile, Appearance &amp; Rest Cap</h3>
         <div class="grid-2">
           <div class="field">
             <label for="set-name">First Name</label>
@@ -2121,7 +2122,20 @@ class PedagogoV2App {
             <input id="set-sem" class="input" value="${escapeHtml(p.semesterLabel || 'Current Semester')}">
           </div>
         </div>
-        <div class="pill pill-green" style="width:fit-content;">Program: BSEd Major in Science</div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="set-theme">Reading Appearance</label>
+            <select id="set-theme" class="select">
+              <option value="auto" ${(p.themeMode || 'auto') === 'auto' ? 'selected' : ''}>Auto (Match Device)</option>
+              <option value="light" ${p.themeMode === 'light' ? 'selected' : ''}>Paper Light</option>
+              <option value="dark" ${p.themeMode === 'dark' ? 'selected' : ''}>Night Study</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="set-goal">Semester Goal Line</label>
+            <input id="set-goal" class="input" value="${escapeHtml(p.semesterGoal || '')}">
+          </div>
+        </div>
         <div class="grid-3">
           <div class="field">
             <label for="set-cap">Daily Study Cap (mins)</label>
@@ -2135,10 +2149,6 @@ class PedagogoV2App {
             <label for="set-qend">Quiet Hours End</label>
             <input id="set-qend" class="input" type="time" value="${escapeHtml(p.quietHoursEnd || '07:00')}">
           </div>
-        </div>
-        <div class="field">
-          <label for="set-goal">Semester Goal Line</label>
-          <input id="set-goal" class="input" value="${escapeHtml(p.semesterGoal || '')}">
         </div>
         <div class="notice-info">
           <label class="row" style="align-items:flex-start;cursor:pointer;">
@@ -2211,6 +2221,7 @@ class PedagogoV2App {
             const consentedAt = share
               ? this.state.profile.scheduleShareConsentedAt || new Date().toISOString()
               : null;
+            const nextTheme = panel.querySelector('#set-theme')?.value || 'auto';
             await this.store.saveEntity(
               'profile',
               {
@@ -2218,6 +2229,7 @@ class PedagogoV2App {
                 displayName: panel.querySelector('#set-name').value.trim(),
                 degreeTrack: 'BSED_SCIENCE',
                 semesterLabel: panel.querySelector('#set-sem')?.value?.trim() || 'Current Semester',
+                themeMode: nextTheme,
                 dailyStudyCapMins: Number(panel.querySelector('#set-cap').value || 120),
                 quietHoursStart: panel.querySelector('#set-qstart').value || '22:00',
                 quietHoursEnd: panel.querySelector('#set-qend').value || '07:00',
@@ -2227,6 +2239,7 @@ class PedagogoV2App {
               },
               { entityType: 'profile' },
             );
+            this.applyTheme(nextTheme);
             this.closeModal();
             this.toast('Preferences saved.');
             await this.reloadAndRender({ triggerSync: true });

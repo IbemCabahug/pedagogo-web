@@ -7,6 +7,7 @@
  * - Evaluates silent HttpOnly cookie refresh + 30-day offline grace via `evaluateGateAccess()`.
  * - Auto-wipes IndexedDB + SW caches ONLY on explicit HTTP 401 revocation ('UNAUTHORIZED');
  *   HTTP 403 ('FORBIDDEN') locks cleanly while preserving local browser study data.
+ * - Public Showcase follows OS `prefers-color-scheme` automatically (no theme toggle chrome).
  */
 
 import '../styles/nest-tokens.css';
@@ -17,26 +18,14 @@ import { PedagogoCloudSync } from './cloud-sync.js';
 import { evaluateGateAccess, wipeBrowserData } from './gate-policy.js';
 import { mountPublicShowcase } from './views/showcase-view.js';
 
-const THEME_STORAGE_KEY = 'pedagogo_theme';
-
-function readSavedTheme() {
-  try {
-    return localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light';
-  } catch {
-    return 'light';
-  }
-}
-
-function applyTheme(mode) {
-  const dark = mode === 'dark';
-  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+function applyAutoTheme() {
+  document.documentElement.removeAttribute('data-theme');
+  const dark =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches;
   const metaTheme = document.querySelector('meta[name="theme-color"]');
-  if (metaTheme) metaTheme.setAttribute('content', dark ? '#171321' : '#15803D');
-  try {
-    localStorage.setItem(THEME_STORAGE_KEY, dark ? 'dark' : 'light');
-  } catch {
-    // Ignore storage restriction
-  }
+  if (metaTheme) metaTheme.setAttribute('content', dark ? '#171613' : '#F5F2EB');
 }
 
 function renderCheckingScreen(rootEl, label = 'Checking Nest session...') {
@@ -100,8 +89,7 @@ async function bootGate() {
   const rootEl = document.getElementById('pedagogo-v2-root');
   const modalRoot = document.getElementById('modal-root');
 
-  const initialTheme = readSavedTheme();
-  applyTheme(initialTheme);
+  applyAutoTheme();
   renderCheckingScreen(rootEl);
 
   const slowNoticeTimer = setTimeout(() => {
@@ -146,7 +134,7 @@ async function bootGate() {
     notice =
       'Server origin access was blocked (HTTP 403). Local browser data was kept safe; check PEDAGOGO_WEB_ORIGINS on the Nest API.';
   } else if (decision.reason === 'grace_expired') {
-    notice = 'Offline access expired after 30 days. Connect online and unlock from The Nest to continue.';
+    notice = 'Offline access expired after 30 days. Connect online and pair from The Nest to continue.';
   }
 
   let showcase = null;
@@ -154,9 +142,7 @@ async function bootGate() {
     rootEl,
     modalRoot,
     notice,
-    isDark: readSavedTheme() === 'dark',
-    onToggleTheme: (mode) => applyTheme(mode),
-    onUnlock: async (code, deviceLabel) => {
+    onConnect: async (code, deviceLabel) => {
       await store.init();
       await sync.pairWithCode(code, deviceLabel);
       showcase?.destroy();

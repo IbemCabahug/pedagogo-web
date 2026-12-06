@@ -1,77 +1,120 @@
-/* AUTO-GENERATED from the-nest/apps/app/src/theme/tokens.ts — DO NOT HAND-EDIT COLORS */
+/* Pedagogo Desk V2 — Warm Paper Editorial Tokens
+ * Soft archival paper daylight + warm sepia-charcoal night study + Nest botanical forest green.
+ * Respects OS prefers-color-scheme automatically unless explicitly overridden in workspace Settings.
+ */
 :root {
-  --nest-canvas: #F8F7FC;
-  --nest-surface: #FFFFFF;
-  --nest-soft: #EDE9FE;
-  --nest-text: #1F2937;
-  --nest-muted: #6B6380;
-  --nest-border: #D9D5E6;
-  --nest-border-strong: #8B7FA8;
-  --nest-focus: #1F2937;
-  --nest-disabled: #E4DEF0;
-  --nest-on-disabled: #59506E;
+  --nest-canvas: #F5F2EB;
+  --nest-surface: #FCFBF8;
+  --nest-soft: #EDE9DF;
+  --nest-text: #1F2421;
+  --nest-muted: #5A615B;
+  --nest-border: #E2DDD2;
+  --nest-border-strong: #BEB7A8;
+  --nest-focus: #1F2421;
+  --nest-disabled: #E7E3D9;
+  --nest-on-disabled: #646A64;
 
-  /* Pedagogo Study Identity = The Nest WCAG-verified identity.green */
+  /* Pedagogo Study Identity — Botanical Forest Green (WCAG AA) */
   --study-accent: #15803D;
   --study-accent-lip: #14532D;
-  --study-on-accent: #FFFFFF;
-  --study-accent-soft: #DCFCE7;
+  --study-on-accent: #FCFBF8;
+  --study-accent-soft: #E5F3E9;
   --study-on-accent-soft: #14532D;
 
-  /* Nest Semantic Tokens */
-  --nest-violet: #7C3AED;
-  --nest-violet-soft: #EDE9FE;
+  /* Quiet Semantic Accents */
+  --nest-violet: #6D28D9;
+  --nest-violet-soft: #F0ECF8;
   --nest-violet-ink: #4C1D95;
-  --nest-warning-soft: #FEF3C7;
-  --nest-on-warning-soft: #92400E;
-  --nest-info-soft: #E0E7FF;
-  --nest-on-info-soft: #3730A3;
+  --nest-warning-soft: #FBF1D9;
+  --nest-on-warning-soft: #7C3E0B;
+  --nest-info-soft: #E8EEFA;
+  --nest-on-info-soft: #293D7A;
   --nest-success: #0F766E;
-  --nest-success-soft: #D1FAE5;
-  --nest-on-success-soft: #065F46;
+  --nest-success-soft: #E1F4EE;
+  --nest-on-success-soft: #0E5847;
   --nest-danger: #B42318;
-  --nest-danger-soft: #FEE2E2;
-  --nest-on-danger-soft: #991B1B;
-  --nest-neutral-soft: #F3F4F6;
-  --nest-on-neutral-soft: #4B5563;
+  --nest-danger-soft: #FBE6E5;
+  --nest-on-danger-soft: #8E1F18;
+  --nest-neutral-soft: #ECE8DF;
+  --nest-on-neutral-soft: #484E49;
 
-  --radius-sm: 10px;
-  --radius-md: 14px;
-  --radius-card: 20px;
+  --font-serif: 'Lora', Georgia, 'Times New Roman', serif;
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-card: 16px;
   --radius-pill: 999px;
 }
 
-[data-theme="dark"] {
-  --nest-canvas: #171321;
-  --nest-surface: #241D33;
-  --nest-soft: #322944;
-  --nest-text: #F2EEF9;
-  --nest-muted: #B6ADC8;
-  --nest-border: #3A3150;
-  --nest-border-strong: #8B7FA8;
-  --nest-focus: #FCD34D;
-  --nest-disabled: #322944;
-  --nest-on-disabled: #B6ADC8;
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --nest-canvas: #171613;
+    --nest-surface: #21201C;
+    --nest-soft: #2B2924;
+    --nest-text: #EDEAE2;
+    --nest-muted: #A6A196;
+    --nest-border: #33312B;
+    --nest-border-strong: #575349;
+    --nest-focus: #F3C969;
+    --nest-disabled: #2B2924;
+    --nest-on-disabled: #938E84;
 
-  --study-accent: #86EFAC;
-  --study-accent-lip: #4ADE80;
-  --study-on-accent: #171321;
-  --study-accent-soft: #064E3B;
-  --study-on-accent-soft: #A7F3D0;
+    --study-accent: #74D99B;
+    --study-accent-lip: #46B373;
+    --study-on-accent: #131B16;
+    --study-accent-soft: #152E20;
+    --study-on-accent-soft: #B9EED0;
+
+    --nest-violet: #C4B5FD;
+    --nest-violet-soft: #272038;
+    --nest-violet-ink: #E8E0FA;
+    --nest-warning-soft: #362511;
+    --nest-on-warning-soft: #F7D68A;
+    --nest-info-soft: #1B243A;
+    --nest-on-info-soft: #C5D4F7;
+    --nest-success: #5EEAD4;
+    --nest-success-soft: #132F2B;
+    --nest-on-success-soft: #A7F3D0;
+    --nest-danger: #F6A29E;
+    --nest-danger-soft: #3A1A1A;
+    --nest-on-danger-soft: #F9CBC9;
+    --nest-neutral-soft: #292722;
+    --nest-on-neutral-soft: #CBC6BB;
+  }
+}
+
+[data-theme="dark"] {
+  --nest-canvas: #171613;
+  --nest-surface: #21201C;
+  --nest-soft: #2B2924;
+  --nest-text: #EDEAE2;
+  --nest-muted: #A6A196;
+  --nest-border: #33312B;
+  --nest-border-strong: #575349;
+  --nest-focus: #F3C969;
+  --nest-disabled: #2B2924;
+  --nest-on-disabled: #938E84;
+
+  --study-accent: #74D99B;
+  --study-accent-lip: #46B373;
+  --study-on-accent: #131B16;
+  --study-accent-soft: #152E20;
+  --study-on-accent-soft: #B9EED0;
 
   --nest-violet: #C4B5FD;
-  --nest-violet-soft: #2E1F4D;
-  --nest-violet-ink: #EDE9FE;
-  --nest-warning-soft: #451A03;
-  --nest-on-warning-soft: #FDE68A;
-  --nest-info-soft: #1E1B4B;
-  --nest-on-info-soft: #C7D2FE;
+  --nest-violet-soft: #272038;
+  --nest-violet-ink: #E8E0FA;
+  --nest-warning-soft: #362511;
+  --nest-on-warning-soft: #F7D68A;
+  --nest-info-soft: #1B243A;
+  --nest-on-info-soft: #C5D4F7;
   --nest-success: #5EEAD4;
-  --nest-success-soft: #064E3B;
+  --nest-success-soft: #132F2B;
   --nest-on-success-soft: #A7F3D0;
-  --nest-danger: #FCA5A5;
-  --nest-danger-soft: #450A0A;
-  --nest-on-danger-soft: #FECACA;
-  --nest-neutral-soft: #1F2937;
-  --nest-on-neutral-soft: #E5E7EB;
+  --nest-danger: #F6A29E;
+  --nest-danger-soft: #3A1A1A;
+  --nest-on-danger-soft: #F9CBC9;
+  --nest-neutral-soft: #292722;
+  --nest-on-neutral-soft: #CBC6BB;
 }

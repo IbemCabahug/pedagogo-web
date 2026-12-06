@@ -81,12 +81,14 @@ export function renderTodayView(state, ctx) {
             return `
               <div class="slot-card" data-slot-id="${escapeHtml(slot.id)}">
                 <div class="slot-meta">
-                  <div class="row" style="gap:8px;">
-                    <span class="pill pill-green">${escapeHtml(slot.subjectCode)}</span>
-                    <span class="pill tabular">${mins} min</span>
+                  <div class="meta-line tabular">
+                    <span class="meta-accent">${escapeHtml(slot.subjectCode)}</span>
+                    <span>·</span>
+                    <span>${mins} min</span>
+                    <span>·</span>
+                    <span>${escapeHtml(slot.reason)}</span>
                   </div>
                   <h3>${escapeHtml(slot.title)}</h3>
-                  <p class="muted">${escapeHtml(slot.reason)}</p>
                 </div>
                 <div class="row">
                   <button type="button" class="btn btn-primary btn-sm" data-action="start-slot" data-view="${escapeHtml(slot.actionView)}" data-target="${escapeHtml(slot.actionTargetId || '')}">Start</button>
@@ -118,10 +120,12 @@ export function renderTodayView(state, ctx) {
             return `
               <div class="slot-card">
                 <div class="slot-meta">
-                  <div class="row">
-                    <span class="pill pill-green">${escapeHtml(subject.code || subject.title)}</span>
-                    <span class="pill ${isLab ? 'pill-warn' : 'pill-info'}">${isLab ? 'Lab' : 'Lec'}</span>
-                    <span class="muted tabular">${escapeHtml(st)} – ${escapeHtml(en)}</span>
+                  <div class="meta-line tabular">
+                    <span class="meta-accent">${escapeHtml(subject.code || subject.title)}</span>
+                    <span>·</span>
+                    <span class="${isLab ? 'meta-tag-warn' : 'meta-tag-info'}">${isLab ? 'Lab' : 'Lecture'}</span>
+                    <span>·</span>
+                    <span>${escapeHtml(st)} – ${escapeHtml(en)}</span>
                   </div>
                   <strong>${escapeHtml(subject.title)}</strong>
                   <span class="muted">${escapeHtml(slot.room || 'Room / Lab TBA')}</span>
@@ -139,9 +143,10 @@ export function renderTodayView(state, ctx) {
             (sp) => `
             <div class="slot-card">
               <div class="slot-meta">
-                <div class="row">
-                  <span class="pill pill-info">${escapeHtml(sp.subjectCode)}</span>
-                  <span class="pill tabular">${sp.daysLeft === 0 ? 'Today' : sp.daysLeft === 1 ? 'Tomorrow' : `In ${sp.daysLeft} days`}</span>
+                <div class="meta-line tabular">
+                  <span class="meta-tag-info">${escapeHtml(sp.subjectCode)}</span>
+                  <span>·</span>
+                  <span>${sp.daysLeft === 0 ? 'Today' : sp.daysLeft === 1 ? 'Tomorrow' : `In ${sp.daysLeft} days`}</span>
                 </div>
                 <strong>${escapeHtml(sp.examTitle)}</strong>
                 <span class="muted">${escapeHtml(sp.statusLabel)} · ${sp.solidCount} solid · ${sp.shakyCount} shaky</span>

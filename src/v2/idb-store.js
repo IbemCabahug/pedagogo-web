@@ -50,7 +50,7 @@ export function createDefaultProfile() {
     // IMP-01 explicit consent correction: NEVER enabled without explicit user consent
     shareScheduleWithPartner: false,
     scheduleShareConsentedAt: null,
-    themeMode: 'light', // 'light' | 'dark'
+    themeMode: 'auto', // 'auto' | 'light' | 'dark'
     onboardingCompleted: false,
     lightDayDate: null,
     lastResume: null,
