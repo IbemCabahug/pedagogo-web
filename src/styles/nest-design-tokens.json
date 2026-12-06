@@ -1,0 +1,152 @@
+{
+  "version": "2.0.0",
+  "source": "the-nest/apps/app/src/theme/tokens.ts",
+  "identity": {
+    "green": "#15803D",
+    "greenSoft": "#DCFCE7",
+    "greenInk": "#14532D",
+    "greenDarkAccent": "#86EFAC",
+    "violet": "#7C3AED",
+    "violetSoft": "#EDE9FE",
+    "violetInk": "#4C1D95",
+    "violetDarkAccent": "#C4B5FD"
+  },
+  "palettes": {
+    "light": {
+      "canvas": "#F8F7FC",
+      "surface": "#FFFFFF",
+      "soft": "#EDE9FE",
+      "text": "#1F2937",
+      "muted": "#6B6380",
+      "border": "#8B7FA8",
+      "action": "#3B2A66",
+      "onAction": "#FFFFFF",
+      "lip": "#2A2140",
+      "danger": "#B42318",
+      "success": "#0F766E",
+      "focus": "#1F2937",
+      "disabled": "#E4DEF0",
+      "onDisabled": "#59506E",
+      "warningSoft": "#FEF3C7",
+      "onWarningSoft": "#92400E",
+      "infoSoft": "#E0E7FF",
+      "onInfoSoft": "#3730A3",
+      "successSoft": "#D1FAE5",
+      "onSuccessSoft": "#065F46",
+      "dangerSoft": "#FEE2E2",
+      "onDangerSoft": "#991B1B",
+      "neutralSoft": "#F3F4F6",
+      "onNeutralSoft": "#4B5563"
+    },
+    "dark": {
+      "canvas": "#171321",
+      "surface": "#241D33",
+      "soft": "#322944",
+      "text": "#F2EEF9",
+      "muted": "#B6ADC8",
+      "border": "#8B7FA8",
+      "action": "#F2EEF9",
+      "onAction": "#171321",
+      "lip": "#A79FB8",
+      "danger": "#FCA5A5",
+      "success": "#5EEAD4",
+      "focus": "#FCD34D",
+      "disabled": "#322944",
+      "onDisabled": "#B6ADC8",
+      "warningSoft": "#451A03",
+      "onWarningSoft": "#FDE68A",
+      "infoSoft": "#1E1B4B",
+      "onInfoSoft": "#C7D2FE",
+      "successSoft": "#064E3B",
+      "onSuccessSoft": "#A7F3D0",
+      "dangerSoft": "#450A0A",
+      "onDangerSoft": "#FECACA",
+      "neutralSoft": "#1F2937",
+      "onNeutralSoft": "#E5E7EB"
+    }
+  },
+  "pedagogoAccent": {
+    "light": {
+      "accent": "#15803D",
+      "accentLip": "#14532D",
+      "onAccent": "#FFFFFF",
+      "accentSoft": "#DCFCE7",
+      "onAccentSoft": "#14532D"
+    },
+    "dark": {
+      "accent": "#86EFAC",
+      "accentLip": "#4ADE80",
+      "onAccent": "#171321",
+      "accentSoft": "#064E3B",
+      "onAccentSoft": "#A7F3D0"
+    }
+  },
+  "radii": {
+    "sm": "10px",
+    "md": "14px",
+    "card": "20px",
+    "pill": "999px"
+  },
+  "verifiedContrast": [
+    {
+      "label": "light text on canvas",
+      "fg": "#1F2937",
+      "bg": "#F8F7FC",
+      "ratio": 13.77
+    },
+    {
+      "label": "light text on surface",
+      "fg": "#1F2937",
+      "bg": "#FFFFFF",
+      "ratio": 14.68
+    },
+    {
+      "label": "light muted on surface",
+      "fg": "#6B6380",
+      "bg": "#FFFFFF",
+      "ratio": 5.64
+    },
+    {
+      "label": "light green action white text",
+      "fg": "#FFFFFF",
+      "bg": "#15803D",
+      "ratio": 5.02
+    },
+    {
+      "label": "light greenInk on greenSoft",
+      "fg": "#14532D",
+      "bg": "#DCFCE7",
+      "ratio": 8.3
+    },
+    {
+      "label": "dark text on canvas",
+      "fg": "#F2EEF9",
+      "bg": "#171321",
+      "ratio": 15.96
+    },
+    {
+      "label": "dark text on surface",
+      "fg": "#F2EEF9",
+      "bg": "#241D33",
+      "ratio": 14.15
+    },
+    {
+      "label": "dark muted on surface",
+      "fg": "#B6ADC8",
+      "bg": "#241D33",
+      "ratio": 7.55
+    },
+    {
+      "label": "dark greenDarkAccent on surface",
+      "fg": "#86EFAC",
+      "bg": "#241D33",
+      "ratio": 11.52
+    },
+    {
+      "label": "dark green action ink on greenDarkAccent",
+      "fg": "#171321",
+      "bg": "#86EFAC",
+      "ratio": 12.99
+    }
+  ]
+}

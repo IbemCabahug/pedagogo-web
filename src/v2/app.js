@@ -1,0 +1,1806 @@
+/**
+ * Pedagogo Desk V2 — Main Web Application Controller
+ * Built cleanly on The Nest's design system (`nest-tokens.css` + `identity.green` Light/Dark),
+ * IndexedDB offline persistence, AES-256-GCM .pedagogo.enc backups, same-origin /desk/ sync,
+ * and 100% deterministic offline study engines.
+ */
+
+import '../styles/nest-tokens.css';
+import '../styles/nest-desk.css';
+
+import { escapeHtml } from '../utils/sanitize.js';
+import { initDeviceNotice } from '../device-notice.js';
+import { DocumentParser } from '../document-parser.js';
+import { DocumentSummarizer } from '../document-summarizer.js';
+import { PedagogoIdbStore, SUBJECT_COLOR_PALETTE, createId } from './idb-store.js';
+import { encryptBackupPayload, decryptBackupPayload } from './crypto-backup.js';
+import { PedagogoCloudSync } from './cloud-sync.js';
+import { CalmFocusController } from './focus-audio.js';
+import {
+  buildDailyFocusPlan,
+  isoDateOnly,
+  parseMessengerAnnouncement,
+  rateStudyItem,
+} from './companion-engine.js';
+import { MATH_SYMBOL_TOOLBAR, renderRichStudyMarkdown } from './math-render.js';
+import { renderTodayView } from './views/today-view.js';
+import { renderSubjectsView } from './views/subjects-view.js';
+import { renderStudioView } from './views/studio-view.js';
+import { renderPracticeView } from './views/practice-view.js';
+import { renderTasksView } from './views/tasks-view.js';
+import { renderLessonView } from './views/lesson-view.js';
+
+const NAV_ITEMS = [
+  { id: 'today', label: 'Today' },
+  { id: 'subjects', label: 'Subjects & Schedule' },
+  { id: 'tasks', label: 'Tasks & Focus' },
+  { id: 'studio', label: 'Reviewer Studio' },
+  { id: 'practice', label: 'Practice & Formulas' },
+  { id: 'lesson', label: 'Demo Lesson Planner' },
+];
+
+class PedagogoV2App {
+  constructor() {
+    this.store = new PedagogoIdbStore();
+    this.focusCtrl = new CalmFocusController();
+    this.sync = new PedagogoCloudSync({
+      store: this.store,
+      onStateChange: (info) => {
+        this.syncStatus = info;
+        this.updateSyncBadge();
+      },
+    });
+    this.syncStatus = { status: 'local', message: 'Local study desk', paired: false };
+
+    this.state = null;
+    this.activeView = 'today';
+    this.sidebarOpen = false;
+    this.ctx = {
+      completedTodayMins: 0,
+      shrunkSlots: new Set(),
+      activeReviewerId: null,
+      studioDraft: null,
+      studioSubjectFilter: 'ALL',
+      studioBusy: false,
+      practiceSubjectId: 'ALL',
+      practiceMode: 'formulas',
+      revealedSteps: new Map(),
+      drillIndex: 0,
+      drillAnswerShown: false,
+      taskFilter: 'OPEN',
+      activeLessonId: null,
+      lessonDraft: null,
+    };
+    this._activeModalCleanup = null;
+    this._syncDebounce = null;
+  }
+
+  async boot() {
+    this.state = await this.store.init();
+    this.applyTheme(this.state.profile.themeMode || 'light');
+    this.render();
+    this.bindGlobalEvents();
+    this.registerServiceWorker();
+    initDeviceNotice();
+
+    // First-run onboarding if never completed and workspace is fresh
+    if (!this.state.profile.onboardingCompleted) {
+      this.openOnboardingModal();
+    }
+
+    // Attempt silent same-origin first-party HttpOnly cookie session restore
+    void this.sync.syncNow().then(async (res) => {
+      if (res?.ok) {
+        this.state = await this.store.loadAll();
+        this.applyTheme(this.state.profile.themeMode || 'light');
+        this.render();
+      }
+    });
+  }
+
+  registerServiceWorker() {
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+  }
+
+  applyTheme(mode) {
+    const dark = mode === 'dark';
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', dark ? '#171321' : '#15803D');
+  }
+
+  toast(message) {
+    const host = document.getElementById('toast-root');
+    if (!host) return;
+    const el = document.createElement('div');
+    el.className = 'toast-item';
+    el.textContent = message;
+    host.appendChild(el);
+    setTimeout(() => el.remove(), 3400);
+  }
+
+  scheduleSync() {
+    if (this._syncDebounce) clearTimeout(this._syncDebounce);
+    this._syncDebounce = setTimeout(async () => {
+      const res = await this.sync.syncNow();
+      if (res?.ok) {
+        this.state = await this.store.loadAll();
+        this.render();
+      }
+    }, 1200);
+  }
+
+  async reloadAndRender({ triggerSync = false } = {}) {
+    this.state = await this.store.loadAll();
+    this.render();
+    if (triggerSync) this.scheduleSync();
+  }
+
+  updateSyncBadge() {
+    const badge = document.getElementById('topbar-sync-pill');
+    if (!badge) return;
+    const dotClass =
+      this.syncStatus.status === 'offline'
+        ? 'offline'
+        : this.syncStatus.status === 'paused'
+          ? 'paused'
+          : '';
+    badge.innerHTML = `<span class="sync-dot ${dotClass}"></span><span>${escapeHtml(this.syncStatus.message)}</span>`;
+  }
+
+  render() {
+    const root = document.getElementById('pedagogo-v2-root');
+    if (!root || !this.state) return;
+
+    const openTasks = this.state.tasks.filter((t) => !t.completed).length;
+    const navHtml = NAV_ITEMS.map((item) => {
+      const badge =
+        item.id === 'tasks' && openTasks > 0
+          ? `<span class="nav-badge">${openTasks}</span>`
+          : item.id === 'subjects' && this.state.subjects.length > 0
+            ? `<span class="nav-badge">${this.state.subjects.length}</span>`
+            : '';
+      return `
+        <button type="button" class="nav-btn" data-nav="${item.id}" ${this.activeView === item.id ? 'aria-current="page"' : ''}>
+          <span>${escapeHtml(item.label)}</span>
+          ${badge}
+        </button>`;
+    }).join('');
+
+    let mainHtml = '';
+    if (this.activeView === 'today') mainHtml = renderTodayView(this.state, this.ctx);
+    else if (this.activeView === 'subjects') mainHtml = renderSubjectsView(this.state);
+    else if (this.activeView === 'tasks') mainHtml = renderTasksView(this.state, this.ctx);
+    else if (this.activeView === 'studio') mainHtml = renderStudioView(this.state, this.ctx);
+    else if (this.activeView === 'practice') mainHtml = renderPracticeView(this.state, this.ctx);
+    else if (this.activeView === 'lesson') mainHtml = renderLessonView(this.state, this.ctx);
+
+    const isDark = this.state.profile.themeMode === 'dark';
+
+    root.innerHTML = `
+      <div class="app-shell">
+        <aside class="sidebar ${this.sidebarOpen ? 'open' : ''}" aria-label="Primary navigation">
+          <div class="brand-block">
+            <div class="brand-wordmark">
+              <span class="brand-dot" aria-hidden="true"></span>
+              <span>Pedagogo Desk</span>
+            </div>
+            <div class="brand-sub">${escapeHtml(this.degreeLabel(this.state.profile.degreeTrack))} · Student Mode</div>
+          </div>
+
+          <nav class="nav-list">${navHtml}</nav>
+
+          <div class="sidebar-utilities">
+            <button type="button" class="btn btn-sm" data-action="open-search-modal">Search (Ctrl+K)</button>
+            <button type="button" class="btn btn-sm" data-action="open-focus-modal">Focus &amp; Calm</button>
+            <button type="button" class="btn btn-sm" data-action="open-settings-modal">Sync, Backup &amp; Settings</button>
+          </div>
+        </aside>
+
+        <div class="main-stage">
+          <header class="topbar">
+            <div class="topbar-left">
+              <button type="button" class="btn btn-sm mobile-menu-btn" data-action="toggle-sidebar" aria-label="Toggle menu">Menu</button>
+              <button type="button" id="topbar-sync-pill" class="pill" data-action="open-settings-modal" style="border:none;cursor:pointer;" title="Sync status and Nest pairing">
+                <span class="sync-dot ${this.syncStatus.status === 'offline' ? 'offline' : this.syncStatus.status === 'paused' ? 'paused' : ''}"></span>
+                <span>${escapeHtml(this.syncStatus.message)}</span>
+              </button>
+            </div>
+            <div class="topbar-right">
+              <button type="button" class="btn btn-sm" data-action="toggle-theme" aria-label="Toggle dark study mode">${isDark ? 'Light Mode' : 'Dark Study Mode'}</button>
+              <button type="button" class="btn btn-soft btn-sm" data-action="sync-now">Sync</button>
+            </div>
+          </header>
+
+          <main class="workspace-content" id="workspace-main">${mainHtml}</main>
+        </div>
+      </div>
+    `;
+
+    this.bindViewEvents();
+  }
+
+  degreeLabel(track) {
+    switch (track) {
+      case 'BSED_MATH': return 'BSEd Mathematics';
+      case 'BSED_SCIENCE': return 'BSEd Science';
+      case 'BEED': return 'BEEd Elementary';
+      default: return 'Education';
+    }
+  }
+
+  bindGlobalEvents() {
+    window.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        this.openSearchModal();
+      } else if (e.key === 'Escape') {
+        this.closeModal();
+        if (this.sidebarOpen) {
+          this.sidebarOpen = false;
+          this.render();
+        }
+      }
+    });
+
+    window.addEventListener('online', () => this.scheduleSync());
+    window.addEventListener('offline', () => this.sync.setStatus('offline', 'Offline · ready to study'));
+  }
+
+  bindViewEvents() {
+    const root = document.getElementById('pedagogo-v2-root');
+    if (!root) return;
+
+    // Navigation buttons
+    root.querySelectorAll('[data-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.activeView = btn.dataset.nav;
+        this.sidebarOpen = false;
+        this.render();
+      });
+    });
+
+    // Studio file input & dropzone
+    const dropzone = document.getElementById('studio-dropzone');
+    const fileInput = document.getElementById('studio-file-input');
+    const pickBtn = document.getElementById('btn-studio-pick-file');
+    if (pickBtn && fileInput) {
+      pickBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        fileInput.click();
+      });
+    }
+    if (dropzone && fileInput) {
+      dropzone.addEventListener('click', () => fileInput.click());
+      dropzone.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          fileInput.click();
+        }
+      });
+      dropzone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        dropzone.classList.add('dragover');
+      });
+      dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+      dropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropzone.classList.remove('dragover');
+        const file = e.dataTransfer?.files?.[0];
+        if (file) void this.handleStudioFile(file);
+      });
+      fileInput.addEventListener('change', () => {
+        const file = fileInput.files?.[0];
+        if (file) void this.handleStudioFile(file);
+      });
+    }
+
+    // Studio live preview & symbol toolbar
+    const revTextarea = document.getElementById('studio-rev-markdown');
+    const revPreview = document.getElementById('studio-live-preview');
+    if (revTextarea && revPreview) {
+      revTextarea.addEventListener('input', () => {
+        revPreview.innerHTML = renderRichStudyMarkdown(revTextarea.value);
+      });
+    }
+    root.querySelectorAll('[data-insert-symbol]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = document.getElementById('studio-rev-markdown');
+        if (!target) return;
+        const sym = btn.dataset.insertSymbol || '';
+        const start = target.selectionStart ?? target.value.length;
+        const end = target.selectionEnd ?? target.value.length;
+        target.value = target.value.slice(0, start) + sym + target.value.slice(end);
+        target.focus();
+        target.setSelectionRange(start + sym.length, start + sym.length);
+        target.dispatchEvent(new Event('input'));
+      });
+    });
+
+    // Filters
+    const studioFilter = document.getElementById('studio-filter-subject');
+    if (studioFilter) {
+      studioFilter.addEventListener('change', () => {
+        this.ctx.studioSubjectFilter = studioFilter.value;
+        this.render();
+      });
+    }
+    const pracSub = document.getElementById('practice-subject-select');
+    if (pracSub) {
+      pracSub.addEventListener('change', () => {
+        this.ctx.practiceSubjectId = pracSub.value;
+        this.ctx.drillIndex = 0;
+        this.ctx.drillAnswerShown = false;
+        this.render();
+      });
+    }
+    root.querySelectorAll('[data-practice-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.ctx.practiceMode = btn.dataset.practiceMode;
+        this.ctx.drillAnswerShown = false;
+        this.render();
+      });
+    });
+    root.querySelectorAll('[data-task-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.ctx.taskFilter = btn.dataset.taskFilter;
+        this.render();
+      });
+    });
+    root.querySelectorAll('[data-lp-template]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const draft = this.readLessonFormIntoDraft();
+        draft.templateType = btn.dataset.lpTemplate;
+        this.ctx.lessonDraft = draft;
+        this.render();
+      });
+    });
+
+    // Delegated data-action clicks
+    root.querySelectorAll('[data-action]').forEach((btn) => {
+      btn.addEventListener('click', () => void this.handleAction(btn.dataset.action, btn.dataset));
+    });
+  }
+
+  async handleAction(action, data) {
+    switch (action) {
+      case 'toggle-sidebar':
+        this.sidebarOpen = !this.sidebarOpen;
+        this.render();
+        break;
+
+      case 'toggle-theme': {
+        const next = this.state.profile.themeMode === 'dark' ? 'light' : 'dark';
+        await this.store.saveEntity('profile', { ...this.state.profile, themeMode: next }, { entityType: 'profile' });
+        this.applyTheme(next);
+        await this.reloadAndRender({ triggerSync: true });
+        break;
+      }
+
+      case 'sync-now': {
+        const res = await this.sync.syncNow();
+        if (res?.ok) {
+          this.toast('Synced cleanly with The Nest.');
+          await this.reloadAndRender();
+        } else if (res?.unpaired) {
+          this.openSettingsModal();
+        }
+        break;
+      }
+
+      case 'toggle-light-day': {
+        const todayIso = isoDateOnly(new Date());
+        const nextDate = this.state.profile.lightDayDate === todayIso ? null : todayIso;
+        await this.store.saveEntity('profile', { ...this.state.profile, lightDayDate: nextDate }, { entityType: 'profile' });
+        this.toast(nextDate ? 'Light day active — keeping today gentle.' : 'Standard 3-slot plan restored.');
+        await this.reloadAndRender({ triggerSync: true });
+        break;
+      }
+
+      case 'shrink-slot': {
+        if (this.ctx.shrunkSlots.has(data.slotId)) this.ctx.shrunkSlots.delete(data.slotId);
+        else this.ctx.shrunkSlots.add(data.slotId);
+        this.render();
+        break;
+      }
+
+      case 'start-slot': {
+        this.activeView = data.view || 'practice';
+        if (data.view === 'practice' && data.target) {
+          this.ctx.practiceSubjectId = data.target;
+          this.ctx.practiceMode = 'recall';
+        } else if (data.view === 'studio' && data.target) {
+          this.ctx.activeReviewerId = data.target;
+          this.ctx.studioDraft = null;
+        }
+        this.render();
+        break;
+      }
+
+      case 'resume-last': {
+        const r = this.state.profile.lastResume;
+        if (!r) return;
+        this.activeView = r.view || 'studio';
+        if (r.view === 'studio' && r.entityId) {
+          this.ctx.activeReviewerId = r.entityId;
+          this.ctx.studioDraft = null;
+        } else if (r.view === 'practice') {
+          this.ctx.practiceSubjectId = r.subjectId || 'ALL';
+          this.ctx.practiceMode = r.mode || 'recall';
+        }
+        this.render();
+        break;
+      }
+
+      case 'practice-subject':
+        this.activeView = 'practice';
+        this.ctx.practiceSubjectId = data.subjectId || 'ALL';
+        this.ctx.practiceMode = 'recall';
+        this.ctx.drillIndex = 0;
+        this.ctx.drillAnswerShown = false;
+        this.render();
+        break;
+
+      // Subjects, Timetable & Exam Dates
+      case 'new-subject':
+        this.openSubjectModal(null);
+        break;
+      case 'edit-subject':
+        this.openSubjectModal(this.state.subjects.find((s) => s.id === data.subjectId) || null);
+        break;
+      case 'delete-subject': {
+        const s = this.state.subjects.find((x) => x.id === data.subjectId);
+        if (!s) return;
+        this.openConfirmModal(
+          `Remove "${s.code || s.title}"?`,
+          'Its timetable slots will be removed. Saved reviewers stay accessible under General.',
+          async () => {
+            await this.store.softDeleteEntity('subjects', s.id, { entityType: 'subject' });
+            this.toast('Subject removed.');
+            await this.reloadAndRender({ triggerSync: true });
+          },
+        );
+        break;
+      }
+      case 'add-slot-for':
+        this.openSlotModal(data.subjectId);
+        break;
+      case 'delete-slot': {
+        const s = this.state.subjects.find((x) => x.id === data.subjectId);
+        if (!s) return;
+        const nextSlots = (s.scheduleSlots || []).filter((sl) => sl.id !== data.slotId);
+        await this.store.saveEntity('subjects', { ...s, scheduleSlots: nextSlots }, { entityType: 'subject' });
+        this.toast('Class slot removed.');
+        await this.reloadAndRender({ triggerSync: true });
+        break;
+      }
+      case 'add-exam-for':
+        this.openExamModal(data.subjectId);
+        break;
+      case 'delete-exam': {
+        const s = this.state.subjects.find((x) => x.id === data.subjectId);
+        if (!s) return;
+        const nextExams = (s.examDates || []).filter((ex) => ex.id !== data.examId);
+        await this.store.saveEntity('subjects', { ...s, examDates: nextExams }, { entityType: 'subject' });
+        this.toast('Exam date removed.');
+        await this.reloadAndRender({ triggerSync: true });
+        break;
+      }
+
+      // Reviewer Studio
+      case 'new-blank-reviewer':
+        this.ctx.studioDraft = {
+          id: null,
+          title: '',
+          subjectId: this.ctx.studioSubjectFilter !== 'ALL' ? this.ctx.studioSubjectFilter : '',
+          contentMarkdown: '',
+          sourceFileMeta: null,
+          extractionWarnings: [],
+          completeness: 'complete',
+          suggestedCards: [],
+        };
+        this.render();
+        break;
+      case 'open-reviewer': {
+        const rev = this.state.reviewers.find((r) => r.id === data.reviewerId);
+        if (!rev) return;
+        this.ctx.activeReviewerId = rev.id;
+        this.ctx.studioDraft = null;
+        await this.updateLastResume({
+          view: 'studio',
+          entityId: rev.id,
+          title: rev.title,
+          detail: 'Compact Reviewer & Formula Sheet',
+        });
+        this.render();
+        break;
+      }
+      case 'save-reviewer':
+        await this.saveActiveReviewer();
+        break;
+      case 'delete-reviewer': {
+        const rev = this.state.reviewers.find((r) => r.id === data.reviewerId);
+        if (!rev) return;
+        this.openConfirmModal(`Delete "${rev.title}"?`, 'This removes the compact reviewer from your desk.', async () => {
+          await this.store.softDeleteEntity('reviewers', rev.id, { entityType: 'reviewer' });
+          if (this.ctx.activeReviewerId === rev.id) this.ctx.activeReviewerId = null;
+          this.toast('Reviewer deleted.');
+          await this.reloadAndRender({ triggerSync: true });
+        });
+        break;
+      }
+      case 'send-suggested-cards':
+        await this.sendSuggestedCardsToPractice();
+        break;
+      case 'copy-study-prompt':
+        this.openCopyPromptModal();
+        break;
+      case 'view-notebook-photo':
+        await this.openPhotoModal(data.photoKey);
+        break;
+
+      // Practice & Formulas
+      case 'new-study-item':
+        this.openStudyItemModal(null, data.itemType || 'formula');
+        break;
+      case 'edit-study-item':
+        this.openStudyItemModal(this.state.studyItems.find((i) => i.id === data.itemId) || null);
+        break;
+      case 'delete-study-item': {
+        const it = this.state.studyItems.find((i) => i.id === data.itemId);
+        if (!it) return;
+        this.openConfirmModal('Remove Study Item?', `Remove "${it.prompt.slice(0, 60)}" from your deck?`, async () => {
+          await this.store.softDeleteEntity('study_items', it.id, { entityType: 'study_item' });
+          this.toast('Study item removed.');
+          await this.reloadAndRender({ triggerSync: true });
+        });
+        break;
+      }
+      case 'reveal-next-step': {
+        const cur = this.ctx.revealedSteps.get(data.itemId) || 0;
+        this.ctx.revealedSteps.set(data.itemId, cur + 1);
+        this.render();
+        break;
+      }
+      case 'reset-steps':
+        this.ctx.revealedSteps.set(data.itemId, 0);
+        this.render();
+        break;
+      case 'reveal-drill-answer':
+        this.ctx.drillAnswerShown = true;
+        this.render();
+        break;
+      case 'next-drill-card':
+        this.ctx.drillIndex = (this.ctx.drillIndex || 0) + 1;
+        this.ctx.drillAnswerShown = false;
+        this.render();
+        break;
+      case 'rate-item':
+      case 'drill-rate': {
+        const item = this.state.studyItems.find((i) => i.id === data.itemId);
+        if (!item) return;
+        const updated = rateStudyItem(item, data.rating, { usedHint: data.usedHint === 'true' });
+        await this.store.saveEntity('study_items', updated, { entityType: 'study_item' });
+        this.ctx.completedTodayMins += 1;
+        await this.updateLastResume({
+          view: 'practice',
+          subjectId: item.subjectId || 'ALL',
+          mode: this.ctx.practiceMode,
+          title: `Practice · ${item.prompt.slice(0, 48)}`,
+          detail: `Last rated: ${updated.confidence}`,
+        });
+        if (action === 'drill-rate') {
+          this.ctx.drillIndex = (this.ctx.drillIndex || 0) + 1;
+          this.ctx.drillAnswerShown = false;
+        }
+        this.toast(updated.confidence === 'solid' ? 'Marked Solid — nice work!' : 'Saved as Shaky for gentle review.');
+        await this.reloadAndRender({ triggerSync: true });
+        break;
+      }
+
+      // Tasks
+      case 'new-task':
+        this.openTaskModal(null);
+        break;
+      case 'edit-task':
+        this.openTaskModal(this.state.tasks.find((t) => t.id === data.taskId) || null);
+        break;
+      case 'toggle-task': {
+        const t = this.state.tasks.find((x) => x.id === data.taskId);
+        if (!t) return;
+        await this.store.saveEntity('tasks', { ...t, completed: !t.completed }, { entityType: 'task' });
+        await this.reloadAndRender({ triggerSync: true });
+        break;
+      }
+      case 'delete-task': {
+        const t = this.state.tasks.find((x) => x.id === data.taskId);
+        if (!t) return;
+        this.openConfirmModal('Remove Task?', `Remove "${t.title}"?`, async () => {
+          await this.store.softDeleteEntity('tasks', t.id, { entityType: 'task' });
+          this.toast('Task removed.');
+          await this.reloadAndRender({ triggerSync: true });
+        });
+        break;
+      }
+
+      // Demo Lesson Planner
+      case 'new-lesson':
+        this.ctx.activeLessonId = null;
+        this.ctx.lessonDraft = {
+          id: null,
+          templateType: '4As',
+          title: '',
+          topic: '',
+          subjectId: '',
+          gradeLevel: 'Grade 8',
+          schoolHeader: this.state.profile.schoolDefault || '',
+          objectives: '',
+          sections: {},
+          imsChecklist: [],
+          ppstStrands: ['1.1', '4.1'],
+        };
+        this.render();
+        break;
+      case 'open-lesson':
+        this.ctx.activeLessonId = data.lessonId;
+        this.ctx.lessonDraft = null;
+        this.render();
+        break;
+      case 'save-lesson':
+        await this.saveActiveLessonPlan();
+        break;
+      case 'delete-lesson': {
+        const p = this.state.lessonPlans.find((x) => x.id === data.lessonId);
+        if (!p) return;
+        this.openConfirmModal('Delete Demo Lesson Plan?', `Remove "${p.title || 'this plan'}"?`, async () => {
+          await this.store.softDeleteEntity('lesson_plans', p.id, { entityType: 'lesson_plan' });
+          if (this.ctx.activeLessonId === p.id) this.ctx.activeLessonId = null;
+          this.toast('Demo lesson plan deleted.');
+          await this.reloadAndRender({ triggerSync: true });
+        });
+        break;
+      }
+      case 'print-lesson':
+        window.print();
+        break;
+
+      // Utility Modals
+      case 'open-paste-modal':
+        this.openPasteAnnouncementModal();
+        break;
+      case 'open-focus-modal':
+        this.openFocusModal();
+        break;
+      case 'open-settings-modal':
+        this.openSettingsModal();
+        break;
+      case 'open-search-modal':
+        this.openSearchModal();
+        break;
+    }
+  }
+
+  async updateLastResume(lastResume) {
+    await this.store.saveEntity(
+      'profile',
+      { ...this.state.profile, lastResume: { ...lastResume, savedAt: new Date().toISOString() } },
+      { entityType: 'profile' },
+    );
+    this.state = await this.store.loadAll();
+  }
+
+  async handleStudioFile(file) {
+    this.ctx.studioBusy = true;
+    this.render();
+    try {
+      const parsed = await DocumentParser.parseFile(file);
+      const extracted = DocumentSummarizer.extractSourceAnchoredReviewer(parsed);
+      this.ctx.studioDraft = {
+        id: null,
+        title: extracted.title,
+        subjectId: this.ctx.studioSubjectFilter !== 'ALL' ? this.ctx.studioSubjectFilter : '',
+        contentMarkdown: extracted.markdown,
+        sourceFileMeta: {
+          filename: parsed.filename,
+          fileType: parsed.fileType,
+          totalUnits: parsed.totalUnits,
+          unitLabel: parsed.unitLabel,
+        },
+        completeness: extracted.completeness,
+        extractionWarnings: extracted.extractionWarnings,
+        suggestedCards: extracted.suggestedCards,
+      };
+      this.toast(
+        extracted.extractionWarnings.length > 0
+          ? `Extracted "${parsed.filename}" with ${extracted.extractionWarnings.length} note(s) to check.`
+          : `Extracted "${parsed.filename}" offline (${parsed.totalUnits} ${parsed.unitLabel.toLowerCase()}).`,
+      );
+    } catch (err) {
+      this.toast(err?.message || 'Could not extract that file.');
+    } finally {
+      this.ctx.studioBusy = false;
+      this.render();
+    }
+  }
+
+  async saveActiveReviewer() {
+    const title = document.getElementById('studio-rev-title')?.value?.trim();
+    const subjectId = document.getElementById('studio-rev-subject')?.value || null;
+    const contentMarkdown = document.getElementById('studio-rev-markdown')?.value || '';
+    if (!title) {
+      this.toast('Give your reviewer a title first.');
+      return;
+    }
+    const base = this.ctx.studioDraft || this.state.reviewers.find((r) => r.id === this.ctx.activeReviewerId) || {};
+    const record = await this.store.saveEntity(
+      'reviewers',
+      {
+        id: base.id || createId('rev'),
+        subjectId,
+        title,
+        contentMarkdown,
+        sourceFileMeta: base.sourceFileMeta || null,
+        extractionWarnings: base.extractionWarnings || [],
+        completeness: base.completeness || 'complete',
+        photoAttachments: base.photoAttachments || [],
+      },
+      { entityType: 'reviewer' },
+    );
+    this.ctx.activeReviewerId = record.id;
+    this.ctx.studioDraft = null;
+    await this.updateLastResume({
+      view: 'studio',
+      entityId: record.id,
+      title: record.title,
+      detail: 'Compact Reviewer & Formula Sheet',
+    });
+    this.toast('Compact reviewer saved.');
+    await this.reloadAndRender({ triggerSync: true });
+  }
+
+  async sendSuggestedCardsToPractice() {
+    const cards = this.ctx.studioDraft?.suggestedCards || [];
+    if (cards.length === 0) return;
+    const subjectId = document.getElementById('studio-rev-subject')?.value || null;
+    for (const c of cards) {
+      await this.store.saveEntity(
+        'study_items',
+        {
+          id: createId('item'),
+          subjectId,
+          itemType: c.itemType || 'recall',
+          prompt: c.prompt,
+          answer: c.answer,
+          steps: [],
+          sourceSlideRef: c.sourceSlideRef || '',
+          confidence: 'new',
+          leitnerBox: 1,
+          hintCount: 0,
+        },
+        { entityType: 'study_item' },
+      );
+    }
+    this.ctx.studioDraft.suggestedCards = [];
+    this.toast(`Added ${cards.length} source-anchored items to Practice & Formulas.`);
+    await this.reloadAndRender({ triggerSync: true });
+  }
+
+  readLessonFormIntoDraft() {
+    const base = this.ctx.lessonDraft || this.state.lessonPlans.find((p) => p.id === this.ctx.activeLessonId) || {};
+    const sections = { ...(base.sections || {}) };
+    document.querySelectorAll('[data-lp-section]').forEach((el) => {
+      sections[el.dataset.lpSection] = el.value;
+    });
+    const ppstStrands = Array.from(document.querySelectorAll('input[name="lp-ppst"]:checked')).map((i) => i.value);
+    const imsRaw = document.getElementById('lp-ims')?.value || '';
+    const imsChecklist = imsRaw.split('\n').map((s) => s.trim()).filter(Boolean);
+
+    return {
+      ...base,
+      title: document.getElementById('lp-title')?.value?.trim() || '',
+      schoolHeader: document.getElementById('lp-school')?.value?.trim() || '',
+      subjectId: document.getElementById('lp-subject')?.value || null,
+      gradeLevel: document.getElementById('lp-grade')?.value?.trim() || 'Grade 8',
+      topic: document.getElementById('lp-topic')?.value?.trim() || '',
+      objectives: document.getElementById('lp-objectives')?.value?.trim() || '',
+      sections,
+      imsChecklist,
+      ppstStrands,
+    };
+  }
+
+  async saveActiveLessonPlan() {
+    const draft = this.readLessonFormIntoDraft();
+    if (!draft.title) {
+      this.toast('Add a lesson plan title first.');
+      return;
+    }
+    const saved = await this.store.saveEntity(
+      'lesson_plans',
+      {
+        ...draft,
+        id: draft.id || createId('lp'),
+        templateType: draft.templateType || '4As',
+      },
+      { entityType: 'lesson_plan' },
+    );
+    this.ctx.activeLessonId = saved.id;
+    this.ctx.lessonDraft = null;
+    this.toast('Demo lesson plan saved.');
+    await this.reloadAndRender({ triggerSync: true });
+  }
+
+  // =========================================================================
+  // Accessible Modals (Focus Trap + Escape + Backdrop Click)
+  // =========================================================================
+
+  openModal(htmlContent, { onMount = null, onClose = null } = {}) {
+    this.closeModal();
+    const host = document.getElementById('modal-root');
+    if (!host) return;
+    const prevFocus = document.activeElement;
+    host.innerHTML = `<div class="modal-panel">${htmlContent}</div>`;
+    host.hidden = false;
+
+    const panel = host.querySelector('.modal-panel');
+    const getFocusable = () =>
+      Array.from(
+        panel.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'),
+      );
+
+    const onKeyDown = (e) => {
+      if (e.key !== 'Tab') return;
+      const focusable = getFocusable();
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    const onBackdrop = (e) => {
+      if (e.target === host) this.closeModal();
+    };
+    panel.addEventListener('keydown', onKeyDown);
+    host.addEventListener('click', onBackdrop);
+
+    host.querySelectorAll('[data-close-modal]').forEach((b) => b.addEventListener('click', () => this.closeModal()));
+    const firstEl = getFocusable()[0];
+    if (firstEl) firstEl.focus();
+
+    this._activeModalCleanup = () => {
+      panel.removeEventListener('keydown', onKeyDown);
+      host.removeEventListener('click', onBackdrop);
+      if (typeof onClose === 'function') onClose();
+      if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
+    };
+
+    if (typeof onMount === 'function') onMount(panel);
+  }
+
+  closeModal() {
+    const host = document.getElementById('modal-root');
+    if (!host || host.hidden) return;
+    host.hidden = true;
+    host.innerHTML = '';
+    if (typeof this._activeModalCleanup === 'function') {
+      const fn = this._activeModalCleanup;
+      this._activeModalCleanup = null;
+      fn();
+    }
+  }
+
+  openConfirmModal(title, message, onConfirm) {
+    this.openModal(
+      `
+      <h2>${escapeHtml(title)}</h2>
+      <p class="muted">${escapeHtml(message)}</p>
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn" data-close-modal>Cancel</button>
+        <button type="button" class="btn btn-danger" id="btn-confirm-ok">Confirm</button>
+      </div>`,
+      {
+        onMount: (panel) => {
+          panel.querySelector('#btn-confirm-ok')?.addEventListener('click', async () => {
+            this.closeModal();
+            await onConfirm();
+          });
+        },
+      },
+    );
+  }
+
+  openOnboardingModal() {
+    const p = this.state.profile;
+    this.openModal(
+      `
+      <h2>Welcome to Pedagogo Desk</h2>
+      <p class="muted">Let's personalize your calm study workspace in 20 seconds — zero sample clutter, editable anytime.</p>
+      <form id="form-onboarding" class="stack">
+        <div class="field">
+          <label for="ob-name">Your first name (for greetings)</label>
+          <input id="ob-name" class="input" type="text" value="${escapeHtml(p.displayName || '')}" placeholder="e.g., Thea">
+        </div>
+        <div class="field">
+          <label for="ob-track">Education degree &amp; major</label>
+          <select id="ob-track" class="select">
+            <option value="BSED_MATH" ${p.degreeTrack === 'BSED_MATH' ? 'selected' : ''}>BSEd — Mathematics</option>
+            <option value="BSED_SCIENCE" ${p.degreeTrack === 'BSED_SCIENCE' ? 'selected' : ''}>BSEd — Science</option>
+            <option value="BEED" ${p.degreeTrack === 'BEED' ? 'selected' : ''}>BEEd — Elementary Education</option>
+            <option value="OTHER" ${p.degreeTrack === 'OTHER' ? 'selected' : ''}>Other Education Track</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ob-goal">Current semester goal line</label>
+          <input id="ob-goal" class="input" type="text" value="${escapeHtml(p.semesterGoal || '2nd Year · Future Teacher')}">
+        </div>
+        <div class="notice-info">
+          <label class="row" style="align-items:flex-start;cursor:pointer;">
+            <input type="checkbox" id="ob-share-consent" ${p.shareScheduleWithPartner ? 'checked' : ''} style="margin-top:4px;">
+            <span><strong>Optional partner schedule sharing (explicit consent):</strong> Let my partner see only my class schedule &amp; exam dates in The Nest calendar so he knows when I'm busy. Notes, reviewers, and scores always stay 100% private.</span>
+          </label>
+        </div>
+        <div class="row" style="justify-content:flex-end;">
+          <button type="submit" class="btn btn-primary">Start Fresh</button>
+        </div>
+      </form>`,
+      {
+        onMount: (panel) => {
+          panel.querySelector('#form-onboarding')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const consented = Boolean(panel.querySelector('#ob-share-consent')?.checked);
+            await this.store.saveEntity(
+              'profile',
+              {
+                ...this.state.profile,
+                displayName: panel.querySelector('#ob-name')?.value?.trim() || '',
+                degreeTrack: panel.querySelector('#ob-track')?.value || 'BSED_MATH',
+                semesterGoal: panel.querySelector('#ob-goal')?.value?.trim() || 'College Study',
+                shareScheduleWithPartner: consented,
+                scheduleShareConsentedAt: consented ? new Date().toISOString() : null,
+                onboardingCompleted: true,
+              },
+              { entityType: 'profile' },
+            );
+            this.closeModal();
+            this.toast('Workspace ready — welcome!');
+            await this.reloadAndRender({ triggerSync: true });
+          });
+        },
+      },
+    );
+  }
+
+  openSubjectModal(existing) {
+    const colorOpts = SUBJECT_COLOR_PALETTE.map(
+      (c) => `<option value="${c.id}" ${(existing?.colorToken || 'green') === c.id ? 'selected' : ''}>${c.label}</option>`,
+    ).join('');
+    this.openModal(
+      `
+      <h2>${existing ? 'Edit Subject' : 'Add Subject'}</h2>
+      <form id="form-subject" class="stack">
+        <div class="grid-2">
+          <div class="field">
+            <label for="sub-code">Subject Code</label>
+            <input id="sub-code" class="input" required value="${escapeHtml(existing?.code || '')}" placeholder="e.g., MATH 201">
+          </div>
+          <div class="field">
+            <label for="sub-color">Color Pill</label>
+            <select id="sub-color" class="select">${colorOpts}</select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="sub-title">Subject Title</label>
+          <input id="sub-title" class="input" required value="${escapeHtml(existing?.title || '')}" placeholder="e.g., Calculus 1 / General Chemistry">
+        </div>
+        <div class="field">
+          <label for="sub-inst">Instructor (Optional)</label>
+          <input id="sub-inst" class="input" value="${escapeHtml(existing?.instructor || '')}" placeholder="Prof. Name">
+        </div>
+        <div class="row" style="justify-content:flex-end;">
+          <button type="button" class="btn" data-close-modal>Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Subject</button>
+        </div>
+      </form>`,
+      {
+        onMount: (panel) => {
+          panel.querySelector('#form-subject')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            await this.store.saveEntity(
+              'subjects',
+              {
+                id: existing?.id || createId('sub'),
+                code: panel.querySelector('#sub-code').value.trim(),
+                title: panel.querySelector('#sub-title').value.trim(),
+                colorToken: panel.querySelector('#sub-color').value,
+                instructor: panel.querySelector('#sub-inst').value.trim(),
+                scheduleSlots: existing?.scheduleSlots || [],
+                examDates: existing?.examDates || [],
+              },
+              { entityType: 'subject' },
+            );
+            this.closeModal();
+            this.toast('Subject saved.');
+            await this.reloadAndRender({ triggerSync: true });
+          });
+        },
+      },
+    );
+  }
+
+  openSlotModal(subjectId) {
+    const subj = this.state.subjects.find((s) => s.id === subjectId);
+    if (!subj) return;
+    this.openModal(
+      `
+      <h2>Add Class Time · ${escapeHtml(subj.code)}</h2>
+      <form id="form-slot" class="stack">
+        <div class="field">
+          <label for="slot-day">Day of Week</label>
+          <select id="slot-day" class="select">
+            <option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option>
+            <option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="7">Sunday</option>
+          </select>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="slot-start">Start Time</label>
+            <input id="slot-start" class="input" type="time" value="08:30" required>
+          </div>
+          <div class="field">
+            <label for="slot-end">End Time</label>
+            <input id="slot-end" class="input" type="time" value="10:00" required>
+          </div>
+        </div>
+        <div class="field">
+          <label for="slot-room">Room / Building</label>
+          <input id="slot-room" class="input" placeholder="e.g., Room 204 / Online">
+        </div>
+        <div class="row" style="justify-content:flex-end;">
+          <button type="button" class="btn" data-close-modal>Cancel</button>
+          <button type="submit" class="btn btn-primary">Add Slot</button>
+        </div>
+      </form>`,
+      {
+        onMount: (panel) => {
+          panel.querySelector('#form-slot')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const [sh, sm] = panel.querySelector('#slot-start').value.split(':').map(Number);
+            const [eh, em] = panel.querySelector('#slot-end').value.split(':').map(Number);
+            const nextSlots = [
+              ...(subj.scheduleSlots || []),
+              {
+                id: createId('slot'),
+                dayOfWeek: Number(panel.querySelector('#slot-day').value),
+                startHour: sh,
+                startMinute: sm,
+                endHour: eh,
+                endMinute: em,
+                room: panel.querySelector('#slot-room').value.trim(),
+              },
+            ];
+            await this.store.saveEntity('subjects', { ...subj, scheduleSlots: nextSlots }, { entityType: 'subject' });
+            this.closeModal();
+            this.toast('Class time added.');
+            await this.reloadAndRender({ triggerSync: true });
+          });
+        },
+      },
+    );
+  }
+
+  openExamModal(subjectId) {
+    const subj = this.state.subjects.find((s) => s.id === subjectId);
+    if (!subj) return;
+    this.openModal(
+      `
+      <h2>Add Quiz or Exam · ${escapeHtml(subj.code)}</h2>
+      <form id="form-exam" class="stack">
+        <div class="field">
+          <label for="exam-title">Quiz / Exam Title</label>
+          <input id="exam-title" class="input" required placeholder="e.g., Midterm Exam / Quiz 2">
+        </div>
+        <div class="field">
+          <label for="exam-date">Exam Date</label>
+          <input id="exam-date" class="input" type="date" required value="${isoDateOnly(new Date(Date.now() + 5 * 86400000))}">
+        </div>
+        <div class="row" style="justify-content:flex-end;">
+          <button type="button" class="btn" data-close-modal>Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Exam Date</button>
+        </div>
+      </form>`,
+      {
+        onMount: (panel) => {
+          panel.querySelector('#form-exam')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const nextExams = [
+              ...(subj.examDates || []),
+              {
+                id: createId('ex'),
+                title: panel.querySelector('#exam-title').value.trim(),
+                date: panel.querySelector('#exam-date').value,
+              },
+            ];
+            await this.store.saveEntity('subjects', { ...subj, examDates: nextExams }, { entityType: 'subject' });
+            this.closeModal();
+            this.toast('Exam sprint scheduled calmly.');
+            await this.reloadAndRender({ triggerSync: true });
+          });
+        },
+      },
+    );
+  }
+
+  openStudyItemModal(existing, defaultType = 'formula') {
+    const type = existing?.itemType || defaultType;
+    const toolbar = MATH_SYMBOL_TOOLBAR.map(
+      (sym) => `<button type="button" class="sym-btn" data-modal-sym="${escapeHtml(sym.insert)}" title="${escapeHtml(sym.title)}">${escapeHtml(sym.label)}</button>`,
+    ).join('');
+
+    this.openModal(
+      `
+      <h2>${existing ? 'Edit Study Item' : 'Add Study Item'}</h2>
+      <form id="form-study-item" class="stack">
+        <div class="grid-2">
+          <div class="field">
+            <label for="si-type">Mode / Type</label>
+            <select id="si-type" class="select">
+              <option value="formula" ${type === 'formula' ? 'selected' : ''}>Formula / Equation Card</option>
+              <option value="worked_example" ${type === 'worked_example' ? 'selected' : ''}>Step-by-Step Worked Example</option>
+              <option value="recall" ${type === 'recall' ? 'selected' : ''}>Concept / Quiz Recall Card</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="si-subject">Subject</label>
+            <select id="si-subject" class="select">
+              <option value="">General</option>
+              ${this.state.subjects.map((s) => `<option value="${escapeHtml(s.id)}" ${(existing?.subjectId || this.ctx.practiceSubjectId) === s.id ? 'selected' : ''}>${escapeHtml(s.code)} — ${escapeHtml(s.title)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="si-prompt">Question / Concept / Problem Statement</label>
+          <textarea id="si-prompt" class="textarea" required style="min-height:74px;" placeholder="e.g., Solve 2x^2 - 5x - 3 = 0 by factoring">${escapeHtml(existing?.prompt || '')}</textarea>
+        </div>
+        <div class="field">
+          <label for="si-answer">Formula, Answer, or Worked Steps (for Worked Examples, put 1 step per line)</label>
+          <div class="symbol-toolbar">${toolbar}</div>
+          <textarea id="si-answer" class="textarea" required style="min-height:110px;" placeholder="e.g., \\frac{-b ± \\sqrt{b^2 - 4ac}}{2a}">${escapeHtml(type === 'worked_example' && Array.isArray(existing?.steps) && existing.steps.length ? existing.steps.join('\n') : existing?.answer || '')}</textarea>
+        </div>
+        <div class="field">
+          <label for="si-source">Source Slide / Page (Optional)</label>
+          <input id="si-source" class="input" value="${escapeHtml(existing?.sourceSlideRef || '')}" placeholder="e.g., [Slide 4] or Ch. 2 p. 18">
+        </div>
+        <div class="row" style="justify-content:flex-end;">
+          <button type="button" class="btn" data-close-modal>Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Study Item</button>
+        </div>
+      </form>`,
+      {
+        onMount: (panel) => {
+          panel.querySelectorAll('[data-modal-sym]').forEach((b) => {
+            b.addEventListener('click', () => {
+              const ta = panel.querySelector('#si-answer');
+              const s = b.dataset.modalSym || '';
+              const start = ta.selectionStart ?? ta.value.length;
+              ta.value = ta.value.slice(0, start) + s + ta.value.slice(ta.selectionEnd ?? start);
+              ta.focus();
+            });
+          });
+          panel.querySelector('#form-study-item')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const chosenType = panel.querySelector('#si-type').value;
+            const ansRaw = panel.querySelector('#si-answer').value.trim();
+            const steps = chosenType === 'worked_example' ? ansRaw.split('\n').map((x) => x.trim()).filter(Boolean) : [];
+            await this.store.saveEntity(
+              'study_items',
+              {
+                id: existing?.id || createId('item'),
+                subjectId: panel.querySelector('#si-subject').value || null,
+                itemType: chosenType,
+                prompt: panel.querySelector('#si-prompt').value.trim(),
+                answer: ansRaw,
+                steps,
+                sourceSlideRef: panel.querySelector('#si-source').value.trim(),
+                confidence: existing?.confidence || 'new',
+                leitnerBox: existing?.leitnerBox || 1,
+                hintCount: existing?.hintCount || 0,
+              },
+              { entityType: 'study_item' },
+            );
+            this.closeModal();
+            this.toast('Study item saved.');
+            await this.reloadAndRender({ triggerSync: true });
+          });
+        },
+      },
+    );
+  }
+
+  openTaskModal(existing) {
+    this.openModal(
+      `
+      <h2>${existing ? 'Edit Task' : 'Add School Task'}</h2>
+      <form id="form-task" class="stack">
+        <div class="field">
+          <label for="t-title">Task Title</label>
+          <input id="t-title" class="input" required value="${escapeHtml(existing?.title || '')}" placeholder="e.g., Finish Calculus Problem Set 3">
+        </div>
+        <div class="grid-3">
+          <div class="field">
+            <label for="t-subject">Subject</label>
+            <select id="t-subject" class="select">
+              <option value="">General</option>
+              ${this.state.subjects.map((s) => `<option value="${escapeHtml(s.id)}" ${existing?.subjectId === s.id ? 'selected' : ''}>${escapeHtml(s.code)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label for="t-due">Due Date</label>
+            <input id="t-due" class="input" type="date" value="${escapeHtml(existing?.dueAt ? String(existing.dueAt).slice(0, 10) : '')}">
+          </div>
+          <div class="field">
+            <label for="t-mins">Est. Minutes</label>
+            <input id="t-mins" class="input" type="number" min="5" max="180" value="${Number(existing?.estimatedMinutes || 20)}">
+          </div>
+        </div>
+        <div class="field">
+          <label for="t-mats">Materials / IMs Needed (comma-separated)</label>
+          <input id="t-mats" class="input" value="${escapeHtml((existing?.materials || []).join(', '))}" placeholder="e.g., graphing paper, calculator">
+        </div>
+        <div class="field">
+          <label for="t-notes">Notes</label>
+          <textarea id="t-notes" class="textarea" style="min-height:72px;">${escapeHtml(existing?.notes || '')}</textarea>
+        </div>
+        <div class="row" style="justify-content:flex-end;">
+          <button type="button" class="btn" data-close-modal>Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Task</button>
+        </div>
+      </form>`,
+      {
+        onMount: (panel) => {
+          panel.querySelector('#form-task')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const subId = panel.querySelector('#t-subject').value || null;
+            const subj = this.state.subjects.find((s) => s.id === subId);
+            const dueVal = panel.querySelector('#t-due').value;
+            const mats = panel.querySelector('#t-mats').value.split(',').map((m) => m.trim()).filter(Boolean);
+            await this.store.saveEntity(
+              'tasks',
+              {
+                id: existing?.id || createId('tsk'),
+                subjectId: subId,
+                subjectCode: subj?.code || 'School',
+                title: panel.querySelector('#t-title').value.trim(),
+                dueAt: dueVal ? `${dueVal}T23:59:00.000Z` : null,
+                estimatedMinutes: Number(panel.querySelector('#t-mins').value || 20),
+                materials: mats,
+                notes: panel.querySelector('#t-notes').value.trim(),
+                completed: Boolean(existing?.completed),
+              },
+              { entityType: 'task' },
+            );
+            this.closeModal();
+            this.toast('Task saved.');
+            await this.reloadAndRender({ triggerSync: true });
+          });
+        },
+      },
+    );
+  }
+
+  openPasteAnnouncementModal() {
+    this.openModal(
+      `
+      <h2>Paste from Messenger / Google Classroom</h2>
+      <p class="muted">Paste raw class GC text below — Pedagogo extracts the subject, deadline, and whether it's a Quiz/Exam or Task automatically offline.</p>
+      <div class="field">
+        <label for="gc-raw">Class Announcement</label>
+        <textarea id="gc-raw" class="textarea" placeholder="e.g., Reminder class: MATH 201 Quiz 2 on Friday, cover Chain Rule & Implicit Differentiation!"></textarea>
+      </div>
+      <div id="gc-preview" class="notice-info" hidden></div>
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn" data-close-modal>Cancel</button>
+        <button type="button" class="btn btn-primary" id="btn-gc-save" disabled>Save Extracted Item</button>
+      </div>`,
+      {
+        onMount: (panel) => {
+          const ta = panel.querySelector('#gc-raw');
+          const prev = panel.querySelector('#gc-preview');
+          const saveBtn = panel.querySelector('#btn-gc-save');
+          let parsed = null;
+
+          ta?.addEventListener('input', () => {
+            parsed = parseMessengerAnnouncement(ta.value, this.state.subjects);
+            if (!parsed.title) {
+              prev.hidden = true;
+              saveBtn.disabled = true;
+              return;
+            }
+            prev.hidden = false;
+            saveBtn.disabled = false;
+            prev.innerHTML = `<strong>Detected ${parsed.kind === 'exam' ? 'Quiz / Exam' : 'School Task'}:</strong> ${escapeHtml(parsed.title)}<br>Subject: ${escapeHtml(parsed.subjectCode || 'General')} · Date: ${escapeHtml(parsed.dueDate || 'Flexible')}`;
+          });
+
+          saveBtn?.addEventListener('click', async () => {
+            if (!parsed || !parsed.title) return;
+            if (parsed.kind === 'exam' && parsed.subjectId && parsed.dueDate) {
+              const subj = this.state.subjects.find((s) => s.id === parsed.subjectId);
+              if (subj) {
+                const nextExams = [...(subj.examDates || []), { id: createId('ex'), title: parsed.title, date: parsed.dueDate }];
+                await this.store.saveEntity('subjects', { ...subj, examDates: nextExams }, { entityType: 'subject' });
+                this.closeModal();
+                this.toast('Exam date added to your Exam Sprints!');
+                await this.reloadAndRender({ triggerSync: true });
+                return;
+              }
+            }
+            await this.store.saveEntity(
+              'tasks',
+              {
+                id: createId('tsk'),
+                subjectId: parsed.subjectId,
+                subjectCode: parsed.subjectCode || 'School',
+                title: parsed.title,
+                dueAt: parsed.dueDate ? `${parsed.dueDate}T23:59:00.000Z` : null,
+                estimatedMinutes: 25,
+                materials: [],
+                notes: parsed.notes,
+                completed: false,
+              },
+              { entityType: 'task' },
+            );
+            this.closeModal();
+            this.toast('Captured into School Tasks!');
+            await this.reloadAndRender({ triggerSync: true });
+          });
+        },
+      },
+    );
+  }
+
+  openCopyPromptModal() {
+    const title = document.getElementById('studio-rev-title')?.value || '';
+    const md = document.getElementById('studio-rev-markdown')?.value || '';
+    const subId = document.getElementById('studio-rev-subject')?.value || '';
+    const subj = this.state.subjects.find((s) => s.id === subId);
+
+    const buildText = (goal) =>
+      DocumentSummarizer.buildCopyStudyPrompt({
+        title,
+        subjectName: subj ? `${subj.code} — ${subj.title}` : '',
+        excerpt: md,
+        goal,
+      });
+
+    this.openModal(
+      `
+      <h2>Copy Study Prompt ($0 Bridge)</h2>
+      <p class="muted">Zero API keys or surprise bills. Copy this accuracy-checked prompt and paste into free Gemini or ChatGPT web whenever you want extra help with a tough Math/Science step.</p>
+      <div class="field">
+        <label for="cp-goal">What do you need help with?</label>
+        <select id="cp-goal" class="select">
+          <option value="explain_step_by_step">Explain step-by-step &amp; check math/units</option>
+          <option value="worked_example">Generate 2 practice worked examples</option>
+          <option value="simplify_reviewer">Simplify dense text into bullets</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="cp-out">Ready-to-paste prompt</label>
+        <textarea id="cp-out" class="textarea" style="min-height:170px;">${escapeHtml(buildText('explain_step_by_step'))}</textarea>
+      </div>
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn" data-close-modal>Close</button>
+        <button type="button" class="btn btn-primary" id="btn-cp-copy">Copy Prompt</button>
+      </div>`,
+      {
+        onMount: (panel) => {
+          const sel = panel.querySelector('#cp-goal');
+          const out = panel.querySelector('#cp-out');
+          sel?.addEventListener('change', () => {
+            out.value = buildText(sel.value);
+          });
+          panel.querySelector('#btn-cp-copy')?.addEventListener('click', async () => {
+            try {
+              await navigator.clipboard.writeText(out.value);
+              this.toast('Study prompt copied to clipboard!');
+            } catch {
+              out.select();
+              this.toast('Selected prompt — press Ctrl+C to copy.');
+            }
+          });
+        },
+      },
+    );
+  }
+
+  openFocusModal() {
+    this.openModal(
+      `
+      <div class="row-between">
+        <h2>Focus &amp; Calm Session</h2>
+        <button type="button" class="btn btn-sm" id="btn-focus-zen">Zen Fullscreen</button>
+      </div>
+      <div class="card card-tinted" style="align-items:center;text-align:center;">
+        <div id="focus-digits" class="display-title tabular" style="font-size:3rem;">${this.focusCtrl.formatRemaining()}</div>
+        <div class="row">
+          <button type="button" class="btn btn-sm" data-focus-mins="5">5m</button>
+          <button type="button" class="btn btn-sm" data-focus-mins="15">15m</button>
+          <button type="button" class="btn btn-sm" data-focus-mins="25">25m</button>
+        </div>
+        <div class="row" style="margin-top:6px;">
+          <button type="button" class="btn btn-primary" id="btn-focus-toggle">${this.focusCtrl.running ? 'Pause' : 'Start'}</button>
+          <button type="button" class="btn" id="btn-focus-reset">Reset</button>
+        </div>
+      </div>
+      <div class="row-between">
+        <div class="row">
+          <span class="muted">Ambient:</span>
+          <button type="button" class="btn btn-sm" data-ambient="RAIN">Rain</button>
+          <button type="button" class="btn btn-sm" data-ambient="BREEZE">Breeze</button>
+          <button type="button" class="btn btn-sm" data-ambient="OFF">Off</button>
+        </div>
+        <button type="button" class="btn btn-soft btn-sm" id="btn-breath-start">1-Min Breath</button>
+      </div>
+      <div id="breath-box" class="notice-info" hidden></div>
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn" data-close-modal>Close</button>
+      </div>`,
+      {
+        onMount: (panel) => {
+          const digits = panel.querySelector('#focus-digits');
+          const toggle = panel.querySelector('#btn-focus-toggle');
+          const breathBox = panel.querySelector('#breath-box');
+
+          panel.querySelectorAll('[data-focus-mins]').forEach((b) => {
+            b.addEventListener('click', () => {
+              this.focusCtrl.setMinutes(Number(b.dataset.focusMins));
+              digits.textContent = this.focusCtrl.formatRemaining();
+              toggle.textContent = 'Start';
+            });
+          });
+          toggle?.addEventListener('click', () => {
+            if (this.focusCtrl.running) {
+              this.focusCtrl.pause();
+              toggle.textContent = 'Start';
+            } else {
+              toggle.textContent = 'Pause';
+              this.focusCtrl.start(
+                () => {
+                  digits.textContent = this.focusCtrl.formatRemaining();
+                },
+                (mins) => {
+                  this.ctx.completedTodayMins += mins;
+                  toggle.textContent = 'Start';
+                  this.toast(`Nice ${mins}-min session! Take a gentle break.`);
+                  this.render();
+                },
+              );
+            }
+          });
+          panel.querySelector('#btn-focus-reset')?.addEventListener('click', () => {
+            this.focusCtrl.reset();
+            digits.textContent = this.focusCtrl.formatRemaining();
+            toggle.textContent = 'Start';
+          });
+          panel.querySelectorAll('[data-ambient]').forEach((b) => {
+            b.addEventListener('click', () => {
+              const mode = this.focusCtrl.toggleAmbient(b.dataset.ambient);
+              this.toast(mode === 'OFF' ? 'Ambient audio off.' : `Ambient ${mode.toLowerCase()} on.`);
+            });
+          });
+          panel.querySelector('#btn-breath-start')?.addEventListener('click', () => {
+            breathBox.hidden = false;
+            this.focusCtrl.startBreathing(
+              (step, left) => {
+                breathBox.innerHTML = `<strong>${escapeHtml(step.label)}</strong> · ${left}s<br><span class="muted">${escapeHtml(step.sub)}</span>`;
+              },
+              () => {
+                breathBox.innerHTML = '<strong>Centered &amp; ready.</strong> Take your time.';
+              },
+            );
+          });
+          panel.querySelector('#btn-focus-zen')?.addEventListener('click', () => {
+            if (!document.fullscreenElement) panel.requestFullscreen?.().catch(() => {});
+            else document.exitFullscreen?.().catch(() => {});
+          });
+        },
+        onClose: () => {
+          this.focusCtrl.stopBreathing();
+          if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+        },
+      },
+    );
+  }
+
+  async openPhotoModal(objectKey) {
+    this.openModal(
+      `
+      <h2>Notebook / Whiteboard Photo</h2>
+      <div id="photo-view-body" class="notice-info">Loading private photo…</div>
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn" data-close-modal>Close</button>
+      </div>`,
+      {
+        onMount: async (panel) => {
+          const body = panel.querySelector('#photo-view-body');
+          try {
+            const url = await this.sync.getNotebookPhotoUrl(objectKey);
+            if (!url) throw new Error('Pair with The Nest to view synced photos.');
+            body.className = '';
+            body.innerHTML = `<img src="${escapeHtml(url)}" alt="Handwritten notebook or whiteboard solution" style="max-width:100%;border-radius:12px;">`;
+          } catch (err) {
+            body.className = 'notice-warn';
+            body.textContent = err?.message || 'Could not load notebook photo while offline or unpaired.';
+          }
+        },
+      },
+    );
+  }
+
+  openSearchModal() {
+    this.openModal(
+      `
+      <h2>Quick Search</h2>
+      <input id="qs-input" class="input" type="search" placeholder="Search subjects, reviewers, formulas, tasks, lesson plans…">
+      <div id="qs-results" class="stack" style="max-height:360px;overflow-y:auto;"></div>
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn" data-close-modal>Close</button>
+      </div>`,
+      {
+        onMount: (panel) => {
+          const input = panel.querySelector('#qs-input');
+          const out = panel.querySelector('#qs-results');
+          const runSearch = () => {
+            const q = (input.value || '').trim().toLowerCase();
+            if (!q) {
+              out.innerHTML = '<p class="muted">Type any formula, subject code, topic, or task title.</p>';
+              return;
+            }
+            const hits = [];
+            for (const s of this.state.subjects) {
+              if (`${s.code} ${s.title}`.toLowerCase().includes(q))
+                hits.push({ kind: 'Subject', title: `${s.code} — ${s.title}`, view: 'subjects' });
+            }
+            for (const r of this.state.reviewers) {
+              if (`${r.title} ${r.contentMarkdown}`.toLowerCase().includes(q))
+                hits.push({ kind: 'Reviewer', title: r.title, view: 'studio', id: r.id });
+            }
+            for (const i of this.state.studyItems) {
+              if (`${i.prompt} ${i.answer}`.toLowerCase().includes(q))
+                hits.push({ kind: i.itemType === 'formula' ? 'Formula' : 'Study Item', title: i.prompt, view: 'practice', subjectId: i.subjectId });
+            }
+            for (const t of this.state.tasks) {
+              if (`${t.title} ${t.notes}`.toLowerCase().includes(q))
+                hits.push({ kind: 'Task', title: t.title, view: 'tasks' });
+            }
+            for (const p of this.state.lessonPlans) {
+              if (`${p.title} ${p.topic} ${p.objectives}`.toLowerCase().includes(q))
+                hits.push({ kind: 'Lesson Plan', title: p.title, view: 'lesson', id: p.id });
+            }
+
+            out.innerHTML =
+              hits.length > 0
+                ? hits
+                    .slice(0, 14)
+                    .map(
+                      (h, idx) => `
+                        <button type="button" class="slot-card" data-hit-idx="${idx}" style="cursor:pointer;text-align:left;width:100%;">
+                          <div><span class="pill pill-green">${escapeHtml(h.kind)}</span> <strong style="margin-left:6px;">${escapeHtml(h.title.slice(0, 72))}</strong></div>
+                        </button>`,
+                    )
+                    .join('')
+                : '<p class="muted">No matches found.</p>';
+
+            out.querySelectorAll('[data-hit-idx]').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                const h = hits[Number(btn.dataset.hitIdx)];
+                this.closeModal();
+                this.activeView = h.view;
+                if (h.view === 'studio' && h.id) {
+                  this.ctx.activeReviewerId = h.id;
+                  this.ctx.studioDraft = null;
+                } else if (h.view === 'lesson' && h.id) {
+                  this.ctx.activeLessonId = h.id;
+                  this.ctx.lessonDraft = null;
+                } else if (h.view === 'practice' && h.subjectId) {
+                  this.ctx.practiceSubjectId = h.subjectId;
+                }
+                this.render();
+              });
+            });
+          };
+          runSearch();
+          input?.addEventListener('input', runSearch);
+        },
+      },
+    );
+  }
+
+  openSettingsModal() {
+    const p = this.state.profile;
+    const paired = this.syncStatus.paired;
+    this.openModal(
+      `
+      <h2>Sync, Encrypted Backup &amp; Settings</h2>
+
+      <section class="stack" style="padding:12px;border:1px solid var(--nest-border);border-radius:14px;">
+        <h3>1. Connect with The Nest Phone</h3>
+        <p class="muted">Generate a 5-minute pairing code in The Nest Android app (Study Hub → Connect Laptop) to sync over same-origin HttpOnly cookies without signing out your phone.</p>
+        ${
+          paired
+            ? `<div class="row-between">
+                <span class="pill pill-green">Paired · ${escapeHtml(this.state.syncMeta?.pairedLabel || 'Laptop')}</span>
+                <div class="row">
+                  <button type="button" class="btn btn-soft btn-sm" id="btn-set-sync">Sync Now</button>
+                  <button type="button" class="btn btn-danger btn-sm" id="btn-set-disconnect">Disconnect</button>
+                </div>
+              </div>`
+            : `<form id="form-pair" class="row">
+                <input id="pair-code-input" class="input" style="flex:1;text-transform:uppercase;letter-spacing:0.12em;" maxlength="8" placeholder="6-CHAR CODE" required>
+                <button type="submit" class="btn btn-primary btn-sm">Connect Laptop</button>
+              </form>`
+        }
+      </section>
+
+      <form id="form-settings-profile" class="stack" style="padding:12px;border:1px solid var(--nest-border);border-radius:14px;">
+        <h3>2. Profile, Rest Cap &amp; Privacy</h3>
+        <div class="grid-2">
+          <div class="field">
+            <label for="set-name">First Name</label>
+            <input id="set-name" class="input" value="${escapeHtml(p.displayName || '')}">
+          </div>
+          <div class="field">
+            <label for="set-track">Degree Track</label>
+            <select id="set-track" class="select">
+              <option value="BSED_MATH" ${p.degreeTrack === 'BSED_MATH' ? 'selected' : ''}>BSEd Mathematics</option>
+              <option value="BSED_SCIENCE" ${p.degreeTrack === 'BSED_SCIENCE' ? 'selected' : ''}>BSEd Science</option>
+              <option value="BEED" ${p.degreeTrack === 'BEED' ? 'selected' : ''}>BEEd Elementary</option>
+              <option value="OTHER" ${p.degreeTrack === 'OTHER' ? 'selected' : ''}>Other</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-3">
+          <div class="field">
+            <label for="set-cap">Daily Study Cap (mins)</label>
+            <input id="set-cap" class="input" type="number" min="30" max="480" value="${Number(p.dailyStudyCapMins || 120)}">
+          </div>
+          <div class="field">
+            <label for="set-qstart">Quiet Hours Start</label>
+            <input id="set-qstart" class="input" type="time" value="${escapeHtml(p.quietHoursStart || '22:00')}">
+          </div>
+          <div class="field">
+            <label for="set-qend">Quiet Hours End</label>
+            <input id="set-qend" class="input" type="time" value="${escapeHtml(p.quietHoursEnd || '07:00')}">
+          </div>
+        </div>
+        <div class="field">
+          <label for="set-goal">Semester Goal Line</label>
+          <input id="set-goal" class="input" value="${escapeHtml(p.semesterGoal || '')}">
+        </div>
+        <div class="notice-info">
+          <label class="row" style="align-items:flex-start;cursor:pointer;">
+            <input type="checkbox" id="set-share-sched" ${p.shareScheduleWithPartner ? 'checked' : ''} style="margin-top:4px;">
+            <span><strong>Partner schedule sharing (explicit consent):</strong> Share ONLY class times &amp; exam dates with my partner in The Nest calendar. Uncheck anytime to pause immediately.${p.scheduleShareConsentedAt ? ` Consented ${escapeHtml(new Date(p.scheduleShareConsentedAt).toLocaleDateString())}.` : ''}</span>
+          </label>
+        </div>
+        <div class="row" style="justify-content:flex-end;">
+          <button type="submit" class="btn btn-primary btn-sm">Save Preferences</button>
+        </div>
+      </form>
+
+      <section class="stack" style="padding:12px;border:1px solid var(--nest-border);border-radius:14px;">
+        <h3>3. Encrypted Offline Backup (.pedagogo.enc · AES-256-GCM)</h3>
+        <div class="field">
+          <label for="bk-pass">Passphrase (min 8 chars — never leaves this device)</label>
+          <input id="bk-pass" class="input" type="password" placeholder="Enter passphrase to encrypt or restore">
+        </div>
+        <div class="row">
+          <button type="button" class="btn btn-soft btn-sm" id="btn-bk-export">Download Encrypted Backup</button>
+          <label class="btn btn-sm" style="cursor:pointer;">
+            Restore .pedagogo.enc
+            <input id="bk-file-input" type="file" accept=".enc,.json" hidden>
+          </label>
+        </div>
+      </section>
+
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn" data-close-modal>Close</button>
+      </div>`,
+      {
+        onMount: (panel) => {
+          panel.querySelector('#form-pair')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            try {
+              await this.sync.pairWithCode(panel.querySelector('#pair-code-input').value);
+              this.closeModal();
+              this.toast('Laptop paired with The Nest!');
+              await this.reloadAndRender();
+            } catch (err) {
+              this.toast(err?.message || 'Pairing failed — check the code.');
+            }
+          });
+          panel.querySelector('#btn-set-sync')?.addEventListener('click', async () => {
+            await this.sync.syncNow();
+            await this.reloadAndRender();
+            this.toast('Sync complete.');
+          });
+          panel.querySelector('#btn-set-disconnect')?.addEventListener('click', async () => {
+            await this.sync.disconnect();
+            this.closeModal();
+            this.toast('Laptop disconnected from The Nest.');
+            await this.reloadAndRender();
+          });
+          panel.querySelector('#form-settings-profile')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const share = Boolean(panel.querySelector('#set-share-sched')?.checked);
+            const consentedAt = share
+              ? this.state.profile.scheduleShareConsentedAt || new Date().toISOString()
+              : null;
+            await this.store.saveEntity(
+              'profile',
+              {
+                ...this.state.profile,
+                displayName: panel.querySelector('#set-name').value.trim(),
+                degreeTrack: panel.querySelector('#set-track').value,
+                dailyStudyCapMins: Number(panel.querySelector('#set-cap').value || 120),
+                quietHoursStart: panel.querySelector('#set-qstart').value || '22:00',
+                quietHoursEnd: panel.querySelector('#set-qend').value || '07:00',
+                semesterGoal: panel.querySelector('#set-goal').value.trim(),
+                shareScheduleWithPartner: share,
+                scheduleShareConsentedAt: consentedAt,
+              },
+              { entityType: 'profile' },
+            );
+            this.closeModal();
+            this.toast('Preferences saved.');
+            await this.reloadAndRender({ triggerSync: true });
+          });
+
+          panel.querySelector('#btn-bk-export')?.addEventListener('click', async () => {
+            try {
+              const pass = panel.querySelector('#bk-pass').value;
+              const snap = await this.store.exportSnapshot();
+              const enc = await encryptBackupPayload(snap, pass);
+              const blob = new Blob([enc], { type: 'application/json' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `pedagogo-backup-${isoDateOnly(new Date())}.pedagogo.enc`;
+              a.click();
+              URL.revokeObjectURL(url);
+              await this.store.saveSyncMeta({ lastBackupAt: new Date().toISOString() });
+              this.toast('Encrypted .pedagogo.enc backup downloaded!');
+            } catch (err) {
+              this.toast(err?.message || 'Backup export failed.');
+            }
+          });
+
+          panel.querySelector('#bk-file-input')?.addEventListener('change', async (e) => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            try {
+              const pass = panel.querySelector('#bk-pass').value;
+              const raw = await file.text();
+              const snapshot = await decryptBackupPayload(raw, pass);
+              await this.store.restoreSnapshot(snapshot);
+              this.closeModal();
+              this.toast('Study data restored cleanly from encrypted backup!');
+              await this.reloadAndRender();
+            } catch (err) {
+              this.toast(err?.message || 'Could not restore backup.');
+            }
+          });
+        },
+      },
+    );
+  }
+}
+
+const app = new PedagogoV2App();
+void app.boot();

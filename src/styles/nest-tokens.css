@@ -1,0 +1,77 @@
+/* AUTO-GENERATED from the-nest/apps/app/src/theme/tokens.ts — DO NOT HAND-EDIT COLORS */
+:root {
+  --nest-canvas: #F8F7FC;
+  --nest-surface: #FFFFFF;
+  --nest-soft: #EDE9FE;
+  --nest-text: #1F2937;
+  --nest-muted: #6B6380;
+  --nest-border: #D9D5E6;
+  --nest-border-strong: #8B7FA8;
+  --nest-focus: #1F2937;
+  --nest-disabled: #E4DEF0;
+  --nest-on-disabled: #59506E;
+
+  /* Pedagogo Study Identity = The Nest WCAG-verified identity.green */
+  --study-accent: #15803D;
+  --study-accent-lip: #14532D;
+  --study-on-accent: #FFFFFF;
+  --study-accent-soft: #DCFCE7;
+  --study-on-accent-soft: #14532D;
+
+  /* Nest Semantic Tokens */
+  --nest-violet: #7C3AED;
+  --nest-violet-soft: #EDE9FE;
+  --nest-violet-ink: #4C1D95;
+  --nest-warning-soft: #FEF3C7;
+  --nest-on-warning-soft: #92400E;
+  --nest-info-soft: #E0E7FF;
+  --nest-on-info-soft: #3730A3;
+  --nest-success: #0F766E;
+  --nest-success-soft: #D1FAE5;
+  --nest-on-success-soft: #065F46;
+  --nest-danger: #B42318;
+  --nest-danger-soft: #FEE2E2;
+  --nest-on-danger-soft: #991B1B;
+  --nest-neutral-soft: #F3F4F6;
+  --nest-on-neutral-soft: #4B5563;
+
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-card: 20px;
+  --radius-pill: 999px;
+}
+
+[data-theme="dark"] {
+  --nest-canvas: #171321;
+  --nest-surface: #241D33;
+  --nest-soft: #322944;
+  --nest-text: #F2EEF9;
+  --nest-muted: #B6ADC8;
+  --nest-border: #3A3150;
+  --nest-border-strong: #8B7FA8;
+  --nest-focus: #FCD34D;
+  --nest-disabled: #322944;
+  --nest-on-disabled: #B6ADC8;
+
+  --study-accent: #86EFAC;
+  --study-accent-lip: #4ADE80;
+  --study-on-accent: #171321;
+  --study-accent-soft: #064E3B;
+  --study-on-accent-soft: #A7F3D0;
+
+  --nest-violet: #C4B5FD;
+  --nest-violet-soft: #2E1F4D;
+  --nest-violet-ink: #EDE9FE;
+  --nest-warning-soft: #451A03;
+  --nest-on-warning-soft: #FDE68A;
+  --nest-info-soft: #1E1B4B;
+  --nest-on-info-soft: #C7D2FE;
+  --nest-success: #5EEAD4;
+  --nest-success-soft: #064E3B;
+  --nest-on-success-soft: #A7F3D0;
+  --nest-danger: #FCA5A5;
+  --nest-danger-soft: #450A0A;
+  --nest-on-danger-soft: #FECACA;
+  --nest-neutral-soft: #1F2937;
+  --nest-on-neutral-soft: #E5E7EB;
+}
