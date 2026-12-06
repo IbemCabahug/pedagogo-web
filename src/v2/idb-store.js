@@ -40,9 +40,9 @@ export function createDefaultProfile() {
     id: 'current',
     displayName: '',
     careerStage: 'student', // 'student' | 'pre_service' | 'teacher'
-    degreeTrack: 'BSED_MATH', // 'BSED_MATH' | 'BSED_SCIENCE' | 'BEED' | 'OTHER'
+    degreeTrack: 'BSED_SCIENCE',
     semesterLabel: 'Current Semester',
-    semesterGoal: 'College Study · Future Educator',
+    semesterGoal: 'BSEd Science · Future Science Educator',
     schoolDefault: '',
     dailyStudyCapMins: 120,
     quietHoursStart: '22:00',

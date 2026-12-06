@@ -1,88 +1,106 @@
 /**
- * Pedagogo Desk V2: Lightweight Offline Math & Science Formula Renderer (~4 KB, 100% XSS-Safe)
+ * Pedagogo Desk V2: Offline Science Notation & Equation Renderer (~4 KB, 100% XSS-Safe)
  *
- * Renders fractions (\frac{a}{b}), exponents (x^2, x^{n+1}), subscripts (H_2O, a_{n}),
- * roots (\sqrt{x}), Greek letters, calculus/algebra operators, and chemical arrows (->, <=>)
- * directly into crisp semantic HTML without requiring a 300 KB+ external font bundle.
+ * Tailored for BSEd Major in Science (Biology, Chemistry, Physics, Earth & Space):
+ * - Chemical equations, subscripts (2H2O, H2SO4, CO2), ionic charges (SO4^2-, Fe^3+, NH4^+),
+ *   phase states ((aq), (s), (l), (g)), reaction/equilibrium arrows (->, <=>)
+ * - Scientific notation (6.022e23 -> 6.022 × 10²³)
+ * - Physics & Chemistry equations (\frac{a}{b}, \sqrt{x}, x^2, Greek/SI symbols Δ, λ, μ, Ω, °C)
+ * - Biology taxonomy binomial italics (*Homo sapiens*, *Escherichia coli*) via safe Markdown
  */
 
 import { escapeHtml } from '../utils/sanitize.js';
 
-export const MATH_SYMBOL_TOOLBAR = [
-  { label: 'a/b', insert: '\\frac{a}{b}', title: 'Fraction' },
-  { label: 'x²', insert: '^2', title: 'Squared / superscript' },
-  { label: 'xₙ', insert: '_n', title: 'Subscript (math / chemistry)' },
-  { label: '√', insert: '\\sqrt{x}', title: 'Square root' },
-  { label: '±', insert: '±', title: 'Plus-minus' },
-  { label: '≤', insert: '≤', title: 'Less than or equal' },
-  { label: '≥', insert: '≥', title: 'Greater than or equal' },
-  { label: '≠', insert: '≠', title: 'Not equal' },
-  { label: '≈', insert: '≈', title: 'Approximately equal' },
-  { label: 'π', insert: 'π', title: 'Pi' },
-  { label: 'θ', insert: 'θ', title: 'Theta' },
-  { label: 'Δ', insert: 'Δ', title: 'Delta (change)' },
-  { label: 'λ', insert: 'λ', title: 'Lambda (wavelength)' },
-  { label: '∑', insert: '∑', title: 'Summation' },
-  { label: '∫', insert: '∫', title: 'Integral' },
-  { label: '→', insert: '→', title: 'Reaction arrow / approaches' },
-  { label: '⇌', insert: '⇌', title: 'Equilibrium arrow' },
+export const SCIENCE_SYMBOL_TOOLBAR = [
+  { label: '→', insert: ' -> ', title: 'Chemical reaction arrow' },
+  { label: '⇌', insert: ' <=> ', title: 'Equilibrium arrow' },
+  { label: 'xₙ', insert: '_2', title: 'Subscript (chemical / physics index)' },
+  { label: 'x²', insert: '^2', title: 'Superscript / exponent' },
+  { label: '²⁻', insert: '^2-', title: 'Ion charge (e.g., SO4^2-)' },
+  { label: '⁺', insert: '^+', title: 'Cation charge (e.g., Na^+)' },
+  { label: '(aq)', insert: '(aq)', title: 'Aqueous phase state' },
   { label: '°C', insert: '°C', title: 'Degrees Celsius' },
+  { label: 'Δ', insert: 'Δ', title: 'Delta / heat / change' },
+  { label: 'λ', insert: 'λ', title: 'Wavelength (lambda)' },
+  { label: 'μ', insert: 'μ', title: 'Micro / friction coefficient (mu)' },
+  { label: 'Ω', insert: 'Ω', title: 'Ohm (resistance)' },
+  { label: '×10ⁿ', insert: ' × 10^23', title: 'Scientific notation' },
+  { label: 'a/b', insert: '\\frac{a}{b}', title: 'Fraction (Physics / Chem equation)' },
+  { label: '√', insert: '\\sqrt{x}', title: 'Square root' },
+  { label: '±', insert: '±', title: 'Plus-minus / lab uncertainty' },
+  { label: 'π', insert: 'π', title: 'Pi' },
+  { label: 'θ', insert: 'θ', title: 'Angle (theta)' },
 ];
+
+// Alias kept for backwards compatibility with existing imports
+export const MATH_SYMBOL_TOOLBAR = SCIENCE_SYMBOL_TOOLBAR;
 
 const LATEX_SYMBOLS = [
-  [/\\alpha\b/g, 'α'],
-  [/\\beta\b/g, 'β'],
-  [/\\gamma\b/g, 'γ'],
-  [/\\delta\b/g, 'δ'],
-  [/\\Delta\b/g, 'Δ'],
-  [/\\theta\b/g, 'θ'],
-  [/\\lambda\b/g, 'λ'],
-  [/\\mu\b/g, 'μ'],
-  [/\\pi\b/g, 'π'],
-  [/\\sigma\b/g, 'σ'],
-  [/\\Sigma\b/g, '∑'],
-  [/\\omega\b/g, 'ω'],
-  [/\\Omega\b/g, 'Ω'],
-  [/\\pm\b/g, '±'],
-  [/\\times\b/g, '×'],
-  [/\\cdot\b/g, '·'],
-  [/\\div\b/g, '÷'],
-  [/\\leq?\b/g, '≤'],
-  [/\\geq?\b/g, '≥'],
-  [/\\neq\b/g, '≠'],
-  [/\\approx\b/g, '≈'],
-  [/\\infty\b/g, '∞'],
-  [/\\int\b/g, '∫'],
-  [/\\sum\b/g, '∑'],
-  [/\\partial\b/g, '∂'],
-  [/\\rightarrow|\\to\b/g, '→'],
-  [/\\rightleftharpoons/g, '⇌'],
+  [/\\alpha(?![A-Za-z])/g, 'α'],
+  [/\\beta(?![A-Za-z])/g, 'β'],
+  [/\\gamma(?![A-Za-z])/g, 'γ'],
+  [/\\delta(?![A-Za-z])/g, 'δ'],
+  [/\\Delta(?![A-Za-z])/g, 'Δ'],
+  [/\\theta(?![A-Za-z])/g, 'θ'],
+  [/\\lambda(?![A-Za-z])/g, 'λ'],
+  [/\\mu(?![A-Za-z])/g, 'μ'],
+  [/\\pi(?![A-Za-z])/g, 'π'],
+  [/\\rho(?![A-Za-z])/g, 'ρ'],
+  [/\\sigma(?![A-Za-z])/g, 'σ'],
+  [/\\Sigma(?![A-Za-z])/g, '∑'],
+  [/\\omega(?![A-Za-z])/g, 'ω'],
+  [/\\Omega(?![A-Za-z])/g, 'Ω'],
+  [/\\pm(?![A-Za-z])/g, '±'],
+  [/\\times(?![A-Za-z])/g, '×'],
+  [/\\cdot(?![A-Za-z])/g, '·'],
+  [/\\div(?![A-Za-z])/g, '÷'],
+  [/\\leq?(?![A-Za-z])/g, '≤'],
+  [/\\geq?(?![A-Za-z])/g, '≥'],
+  [/\\neq(?![A-Za-z])/g, '≠'],
+  [/\\approx(?![A-Za-z])/g, '≈'],
+  [/\\infty(?![A-Za-z])/g, '∞'],
+  [/\\int(?![A-Za-z])/g, '∫'],
+  [/\\sum(?![A-Za-z])/g, '∑'],
+  [/\\prod(?![A-Za-z])/g, '∏'],
+  [/\\partial(?![A-Za-z])/g, '∂'],
+  [/\\rightarrow|\\to(?![A-Za-z])/g, '→'],
+  [/\\rightleftharpoons(?![A-Za-z])/g, '⇌'],
 ];
 
-/** Render a single math/chemistry expression safely into semantic HTML. */
+/** Render a single Science / Physics / Chemistry formula safely into semantic HTML. */
 export function renderFormulaHtml(rawExpr) {
   let safe = escapeHtml(String(rawExpr || '').trim());
   if (!safe) return '';
 
   // Chemical & math arrows (after HTML escaping: -> is -&gt;, <=> is &lt;=&gt;)
   safe = safe
-    .replace(/&lt;=&gt;|<->/g, '⇌')
+    .replace(/&lt;=&gt;|&lt;-&gt;/g, '⇌')
     .replace(/-&gt;/g, '→');
 
   for (const [re, sym] of LATEX_SYMBOLS) {
     safe = safe.replace(re, sym);
   }
 
-  // Common chemistry subscripts written naturally like 2H2O, CO2, H2SO4 (run before HTML spans so tag names aren't touched)
-  safe = safe.replace(/(?<![A-Za-z])(\d*)([A-Z][a-z]?)(\d+)(?=[A-Z\s+\-→⇌.,;)]|$)/g, '$1$2<sub>$3</sub>');
+  // Scientific notation shorthand: e.g., 6.022e23 or 6.626e-34 -> 6.022 × 10<sup>23</sup>
+  safe = safe.replace(/\b(\d+(?:\.\d+)?)[eE]([+-]?\d+)\b/g, '$1 × 10<sup>$2</sup>');
 
-  // Superscripts & subscripts inside inner groups first so nested \frac{... \sqrt{x^2} ...}{...} resolves cleanly
+  // Common chemistry subscripts written naturally like 2H2O, CO2, H2SO4, CaSO4, C6H12O6, SO4^2-
+  // Run BEFORE creating <sup>/<sub> tags so element symbols ([A-Z][a-z]?) match cleanly across multi-element compounds
+  safe = safe.replace(/(?<![a-z])(\d*)([A-Z][a-z]?)(\d+)(?=[A-Z\s+\-→⇌.,;)^(<]|$)/g, '$1$2<sub>$3</sub>');
+
+  // Chemical ionic charges BEFORE generic superscripts so SO4^2-, Fe^3+, NH4^+, Cl^- stay crisp
+  safe = safe.replace(/\^\{?(\d*[+-])\}?/g, (_m, charge) => `<sup>${charge.replace(/-/g, '−')}</sup>`);
+
+  // Chemical physical phase tags: (aq), (s), (l), (g)
+  safe = safe.replace(/\((aq|s|l|g)\)/g, '<sub class="chem-phase">($1)</sub>');
+
+  // Generic superscripts & subscripts inside inner groups first so nested \frac{... \sqrt{x^2} ...}{...} resolves cleanly
   safe = safe.replace(/\^\{([^{}]+)\}/g, '<sup>$1</sup>');
   safe = safe.replace(/\^([A-Za-z0-9+\-]+)/g, '<sup>$1</sup>');
   safe = safe.replace(/_\{([^{}]+)\}/g, '<sub>$1</sub>');
   safe = safe.replace(/_([A-Za-z0-9]+)/g, '<sub>$1</sub>');
 
-  // \sqrt{expr} before \frac so \frac{-b ± \sqrt{b^2 - 4ac}}{2a} has no inner braces left
+  // \sqrt{expr} before \frac so nested radicals resolve cleanly
   for (let pass = 0; pass < 3; pass++) {
     const next = safe.replace(
       /\\sqrt\{([^{}]+)\}/g,
@@ -106,29 +124,32 @@ export function renderFormulaHtml(rawExpr) {
 }
 
 /**
- * Render reviewer Markdown containing inline `$...$`, block `$$...$$`, inline code formulas,
- * bold, lists, headings, and `[Slide X]` / `[Page X]` citations safely (100% XSS-safe).
+ * Render Science reviewer Markdown containing display `$$...$$`, inline `$...$`,
+ * chemical equations, physics formulas, Biology taxonomy italics (`*Homo sapiens*`),
+ * headings, lists, and `[Slide X]` / `[Page X]` citations safely (100% XSS-safe).
  */
 export function renderRichStudyMarkdown(rawMd) {
   if (!rawMd) return '';
   const blocks = [];
 
-  // Stash display blocks $$...$$ before escaping so formulas render crisply inside callout boxes
+  // Stash display $$...$$ and inline $...$ BEFORE escapeHtml so formulas are never double-escaped
   let text = String(rawMd).replace(/\$\$([\s\S]+?)\$\$/g, (_m, expr) => {
     const idx = blocks.length;
     blocks.push(`<div class="formula-callout">${renderFormulaHtml(expr)}</div>`);
     return `@@MATHBLOCK_${idx}@@`;
   });
+  text = text.replace(/\$([^$\n]{1,180})\$/g, (_m, expr) => {
+    const idx = blocks.length;
+    blocks.push(renderFormulaHtml(expr));
+    return `@@MATHBLOCK_${idx}@@`;
+  });
 
-  // Escape all raw HTML first
+  // Escape all remaining raw HTML
   let safe = escapeHtml(text);
 
-  // Inline $...$ formulas
-  safe = safe.replace(/\$([^$\n]{1,160})\$/g, (_m, expr) => renderFormulaHtml(expr));
-
-  // Inline backtick code spans — render formulas cleanly if they look like math/chem
+  // Inline backtick code spans — render formulas cleanly if they look like chem/physics equations
   safe = safe.replace(/`([^`]+)`/g, (_m, code) => {
-    if (/[=^_√∫∑→⇌]|\\frac|\\sqrt/.test(code)) {
+    if (/[=^_√∫∑→⇌]|\\frac|\\sqrt|\((?:aq|s|l|g)\)/.test(code)) {
       return `<span class="formula-inline">${renderFormulaHtml(code)}</span>`;
     }
     return `<code class="inline-code">${code}</code>`;
@@ -162,12 +183,14 @@ export function renderRichStudyMarkdown(rawMd) {
         out.push('</ul>');
         inList = false;
       }
-      out.push(line);
+      if (line.trim()) out.push(line.startsWith('<h') || line.startsWith('@@MATHBLOCK_') ? line : `<p>${line}</p>`);
     }
   }
   if (inList) out.push('</ul>');
 
-  let html = out.join('\n').replace(/\n{2,}/g, '<br><br>');
-  html = html.replace(/@@MATHBLOCK_(\d+)@@/g, (_m, idx) => blocks[Number(idx)] || '');
-  return html;
+  let finalHtml = out.join('\n');
+  blocks.forEach((html, idx) => {
+    finalHtml = finalHtml.replace(`@@MATHBLOCK_${idx}@@`, html);
+  });
+  return finalHtml;
 }

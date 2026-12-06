@@ -171,7 +171,7 @@ p { margin: 0; max-width: 65ch; }
 .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-.mobile-menu-btn { display: none; }
+.btn.mobile-menu-btn { display: none; }
 
 .workspace-content {
   width: 100%;
@@ -289,6 +289,20 @@ p { margin: 0; max-width: 65ch; }
 /* Inputs */
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field label { font-size: 0.85rem; font-weight: 600; color: var(--nest-text); }
+.field label.row, label.row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 10px;
+}
+input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  accent-color: var(--study-accent);
+  cursor: pointer;
+}
 .input, .select, .textarea {
   width: 100%;
   min-height: 44px;
@@ -548,6 +562,23 @@ p { margin: 0; max-width: 65ch; }
 .prose-body ul { margin: 6px 0 12px; padding-left: 20px; }
 .prose-body li { margin-bottom: 5px; }
 
+/* Science Notation & Offline Periodic Table Grid */
+.chem-phase { font-size: 0.72em; font-style: italic; opacity: 0.85; margin-left: 1px; }
+.ptable-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+}
+.ptable-cell {
+  border: 1px solid var(--nest-border);
+  border-radius: var(--radius-sm);
+  padding: 7px 8px;
+  background: var(--nest-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 /* Responsive (modest laptops & narrow screens) */
 @media (max-width: 860px) {
   .app-shell { grid-template-columns: 1fr; }
@@ -561,7 +592,8 @@ p { margin: 0; max-width: 65ch; }
     transform: translateX(-100%);
   }
   .sidebar.open { transform: translateX(0); box-shadow: 8px 0 28px rgba(0,0,0,0.2); }
-  .mobile-menu-btn { display: inline-flex; }
+  .btn.mobile-menu-btn { display: inline-flex; }
+  .topbar { position: relative; padding: 10px 16px; }
   .grid-2, .grid-3 { grid-template-columns: 1fr; }
   .workspace-content { padding: 16px; }
 }

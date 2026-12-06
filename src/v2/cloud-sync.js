@@ -153,6 +153,13 @@ export class PedagogoCloudSync {
     }
 
     if (!this.accessToken || Date.now() > this.accessTokenExpiresAtMs - 30_000) {
+      if (!this.accessToken && !state.syncMeta?.pairedAt) {
+        this.setStatus(
+          'local',
+          pendingCount > 0 ? `Local only · ${pendingCount} saved on laptop` : 'Local study desk',
+        );
+        return { ok: false, unpaired: true };
+      }
       const ok = await this.refreshAccessToken();
       if (!ok) {
         this.setStatus(

@@ -49,8 +49,8 @@ export function isFormulaLine(line) {
   if (s.length < 3 || s.length > 180) return false;
   if (/^https?:\/\//i.test(s)) return false;
   if (/^(?:formula|equation|law|identity|rule)\s*:/i.test(s)) return true;
-  // Chemical arrow or equilibrium
-  if (/[→⇌⇄]|-->|<->/.test(s) && /[A-Z][a-z]?\d*/.test(s)) return true;
+  // Chemical arrow, equilibrium, or phase reaction (e.g., 2H2(g) + O2(g) -> 2H2O(l), SO4^2-)
+  if (/[→⇌⇄]|-->|->|<->|<=>|\((?:aq|s|l|g)\)/.test(s) && /[A-Z][a-z]?\d*/.test(s)) return true;
   // Algebraic / physics / calculus equation: lhs = rhs with math operators or variables/numbers
   if (/(?:^|\s)[A-Za-zΔΣπαβθλμρΩ][\w()₀-₉⁰-⁹']*\s*=\s*[^=\s].+/.test(s)) {
     const rhs = s.split('=').slice(1).join('=').trim();
@@ -282,7 +282,7 @@ export class DocumentSummarizer {
 
     if (formulas.length > 0) {
       mdLines.push('');
-      mdLines.push('### Detected Formulas & Equations');
+      mdLines.push('### Detected Science Equations, Laws & Reactions');
       for (const f of formulas.slice(0, 25)) {
         mdLines.push(`- \`${f.expression}\` — ${f.context} ${f.citation}`);
       }
@@ -290,7 +290,7 @@ export class DocumentSummarizer {
 
     if (definitions.length > 0) {
       mdLines.push('');
-      mdLines.push('### Key Terms & Definitions');
+      mdLines.push('### Key Science Terms, Processes & Definitions');
       for (const d of definitions.slice(0, 20)) {
         mdLines.push(`- **${d.term}:** ${d.definition} ${d.citation}`);
       }
@@ -359,8 +359,8 @@ export class DocumentSummarizer {
   static buildCopyStudyPrompt({ title = '', subjectName = '', excerpt = '', goal = 'explain_step_by_step' } = {}) {
     const cleanExcerpt = String(excerpt || '').trim().slice(0, 4000);
     const header = [
-      'I am a 1st–2nd year BSEd (Math/Science) education student studying from my lecture notes.',
-      subjectName ? `Subject: ${subjectName}` : '',
+      'I am a BSEd Major in Science college student studying from my Science lecture notes.',
+      subjectName ? `Science Subject: ${subjectName}` : '',
       title ? `Topic / File: ${title}` : '',
     ]
       .filter(Boolean)
@@ -368,11 +368,11 @@ export class DocumentSummarizer {
 
     const goalInstructions = {
       explain_step_by_step:
-        'Task: Explain the concept below in plain, calm steps. If there is a math/science derivation or formula, show every step, define each variable and unit, double-check every sign and arithmetic step, and tell me one common mistake students make.',
+        'Task: Explain this Science concept step-by-step in plain, calm language. Verify chemical formulas, stoichiometry, biological mechanisms, or physics units, double-check every sign and arithmetic step, point out 1 common student misconception, and give 1 relatable high-school classroom analogy I can use as a future Science teacher.',
       worked_example:
-        'Task: Create 2 practice worked examples based strictly on the material below. For each example, break the solution into numbered steps (Step 1, Step 2, ...) and verify the final answer with units.',
+        'Task: Create 2 practice Science worked examples based strictly on the material below (e.g., stoichiometry, genetics cross, or physics calculation). Break each into numbered steps (Step 1, Step 2, ...) and verify units and significant figures.',
       simplify_reviewer:
-        'Task: Turn the lecture excerpt below into a concise, accurate reviewer bullet list without inventing facts not supported by the excerpt. Keep my professor’s terminology and formulas intact.',
+        'Task: Turn the Science lecture excerpt below into a concise, accurate reviewer bullet list (Laws/Principles, Reactions/Equations, Processes/Cycles, and Key Terms) without inventing facts not supported by the excerpt.',
     };
 
     const task = goalInstructions[goal] || goalInstructions.explain_step_by_step;

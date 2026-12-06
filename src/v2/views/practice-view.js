@@ -1,8 +1,9 @@
 /**
- * Pedagogo Desk V2 — Gentle 3-Mode Math/Science Study Deck & Future LET/Teaching Question Bank
- * Mode 1: Formula & Concept Cheat Sheet
- * Mode 2: Step-by-Step Worked Examples ("Reveal Next Step" + hint tracking)
+ * Pedagogo Desk V2 — 4-Mode BSEd Science Study Deck & Future LET Science Question Bank
+ * Mode 1: Laws, Equations & Chemical Formulas
+ * Mode 2: Step-by-Step Worked Examples (Stoichiometry, Physics, Genetics — "Reveal Next Step")
  * Mode 3: Low-Pressure 5-Min Recall / Quiz (Got it / Shaky / Review again)
+ * Mode 4: Lab Practical / Specimen & Diagram ID (Hide-and-reveal visual identification)
  */
 import { escapeHtml } from '../../utils/sanitize.js';
 import { computeQuietGrowth } from '../companion-engine.js';
@@ -17,11 +18,12 @@ function confidencePill(conf) {
 export function renderPracticeView(state, ctx) {
   const { subjects, studyItems } = state;
   const subFilter = ctx.practiceSubjectId || 'ALL';
-  const mode = ctx.practiceMode || 'formulas'; // 'formulas' | 'examples' | 'recall'
+  const mode = ctx.practiceMode || 'formulas'; // 'formulas' | 'examples' | 'recall' | 'practical'
 
   const scoped = studyItems.filter((i) => subFilter === 'ALL' || i.subjectId === subFilter);
   const formulas = scoped.filter((i) => i.itemType === 'formula');
   const examples = scoped.filter((i) => i.itemType === 'worked_example');
+  const practicals = scoped.filter((i) => i.itemType === 'specimen_id');
   const recallDeck = [...scoped].sort((a, b) => {
     const rank = { shaky: 0, new: 1, solid: 2 };
     return (rank[a.confidence || 'new'] ?? 1) - (rank[b.confidence || 'new'] ?? 1);
@@ -40,7 +42,7 @@ export function renderPracticeView(state, ctx) {
                 <article class="card">
                   <div class="row-between">
                     <div class="row">
-                      <span class="pill pill-green">${escapeHtml(subj?.code || 'General')}</span>
+                      <span class="pill pill-green">${escapeHtml(subj?.code || 'Science')}</span>
                       ${confidencePill(f.confidence)}
                     </div>
                     <div class="row">
@@ -60,9 +62,9 @@ export function renderPracticeView(state, ctx) {
             .join('')}</div>`
         : `
           <div class="card">
-            <h3>No formulas saved here yet</h3>
-            <p class="muted">Add key equations and science laws — or extract them directly from lecture slides in <strong>Reviewer Studio</strong>.</p>
-            <div><button type="button" class="btn btn-primary" data-action="new-study-item" data-item-type="formula">+ Add Formula</button></div>
+            <h3>No Science laws or equations saved yet</h3>
+            <p class="muted">Save key Physics formulas (e.g., <code>F = ma</code>, <code>v = fλ</code>), Chemistry equations (e.g., <code>PV = nRT</code>, <code>2H₂(g) + O₂(g) → 2H₂O(l)</code>), or Biology laws — or extract them directly in <strong>Reviewer Studio</strong>.</p>
+            <div><button type="button" class="btn btn-primary" data-action="new-study-item" data-item-type="formula">+ Add Science Formula / Law</button></div>
           </div>`;
   } else if (mode === 'examples') {
     bodyHtml =
@@ -106,7 +108,7 @@ export function renderPracticeView(state, ctx) {
                         ? `<button type="button" class="btn btn-primary btn-sm" data-action="reveal-next-step" data-item-id="${escapeHtml(ex.id)}">Reveal Step ${revealedCount + 1}</button>`
                         : `<button type="button" class="btn btn-sm" data-action="reset-steps" data-item-id="${escapeHtml(ex.id)}">Hide Steps</button>`
                     }
-                    <button type="button" class="btn btn-soft btn-sm" data-action="rate-item" data-item-id="${escapeHtml(ex.id)}" data-rating="solid" data-used-hint="${revealedCount > 0 ? 'false' : 'false'}">Solved It (Solid)</button>
+                    <button type="button" class="btn btn-soft btn-sm" data-action="rate-item" data-item-id="${escapeHtml(ex.id)}" data-rating="solid" data-used-hint="false">Solved It (Solid)</button>
                     <button type="button" class="btn btn-sm" data-action="rate-item" data-item-id="${escapeHtml(ex.id)}" data-rating="shaky" data-used-hint="true">Needed Hint (Shaky)</button>
                   </div>
                 </article>`;
@@ -114,9 +116,58 @@ export function renderPracticeView(state, ctx) {
             .join('')}</div>`
         : `
           <div class="card">
-            <h3>No worked examples yet</h3>
-            <p class="muted">Save tricky Math/Science problems step-by-step so you can practice solving independently before peeking at Step 1, Step 2, Step 3.</p>
+            <h3>No Science worked examples yet</h3>
+            <p class="muted">Save stoichiometry, molarity, Punnett square genetics, or Physics kinematics problems step-by-step so you can solve independently before peeking at Step 1, Step 2, Step 3.</p>
             <div><button type="button" class="btn btn-primary" data-action="new-study-item" data-item-type="worked_example">+ Add Worked Example</button></div>
+          </div>`;
+  } else if (mode === 'practical') {
+    bodyHtml =
+      practicals.length > 0
+        ? `<div class="grid-2">${practicals
+            .map((item) => {
+              const subj = subjects.find((s) => s.id === item.subjectId);
+              const revealed = ctx.revealedPracticals?.has(item.id);
+              const photo = item.photoAttachment;
+              return `
+                <article class="card">
+                  <div class="row-between">
+                    <div class="row">
+                      <span class="pill pill-violet">${escapeHtml(subj?.code || 'Lab Practical')}</span>
+                      ${confidencePill(item.confidence)}
+                    </div>
+                    <div class="row">
+                      <button type="button" class="btn btn-sm" data-action="edit-study-item" data-item-id="${escapeHtml(item.id)}">Edit</button>
+                      <button type="button" class="btn btn-danger btn-sm" data-action="delete-study-item" data-item-id="${escapeHtml(item.id)}">×</button>
+                    </div>
+                  </div>
+                  <h3>${renderRichStudyMarkdown(item.prompt)}</h3>
+                  ${
+                    photo?.objectKey
+                      ? `<div class="row"><button type="button" class="btn btn-soft btn-sm" data-action="view-notebook-photo" data-photo-key="${escapeHtml(photo.objectKey)}">View Specimen / Diagram Photo (${Math.max(1, Math.round((photo.bytes || 0) / 1024))} KB)</button></div>`
+                      : ''
+                  }
+                  ${
+                    revealed
+                      ? `
+                        <div class="step-box">
+                          <strong>Identification / Function:</strong>
+                          <div class="prose-body" style="margin-top:4px;">${renderRichStudyMarkdown(item.answer || '')}</div>
+                        </div>
+                        <div class="row">
+                          <button type="button" class="btn btn-primary btn-sm" data-action="rate-item" data-item-id="${escapeHtml(item.id)}" data-rating="solid">Identified (Solid)</button>
+                          <button type="button" class="btn btn-soft btn-sm" data-action="rate-item" data-item-id="${escapeHtml(item.id)}" data-rating="shaky">Shaky</button>
+                          <button type="button" class="btn btn-sm" data-action="toggle-practical" data-item-id="${escapeHtml(item.id)}">Hide Label</button>
+                        </div>`
+                      : `<div><button type="button" class="btn btn-primary btn-sm" data-action="toggle-practical" data-item-id="${escapeHtml(item.id)}">Reveal Specimen / Label</button></div>`
+                  }
+                </article>`;
+            })
+            .join('')}</div>`
+        : `
+          <div class="card">
+            <h3>No Lab Practical / Specimen ID cards yet</h3>
+            <p class="muted">Create hide-and-reveal identification cards for microscope slides, Zoology/Botany specimens, Anatomy parts, rock minerals, or lab glassware — pair with compressed photos snapped on your Nest phone.</p>
+            <div><button type="button" class="btn btn-primary" data-action="new-study-item" data-item-type="specimen_id">+ Add Specimen / Diagram Card</button></div>
           </div>`;
   } else {
     // Mode 3: Low-pressure 5-minute Recall / Quiz
@@ -125,8 +176,8 @@ export function renderPracticeView(state, ctx) {
     if (!current) {
       bodyHtml = `
         <div class="card">
-          <h3>Your practice deck is empty</h3>
-          <p class="muted">Add a formula, worked example, or recall card — every item stays organized by subject and grows into your future LET &amp; Teaching Question Bank.</p>
+          <h3>Your Science practice deck is empty</h3>
+          <p class="muted">Add a law/formula, worked example, recall card, or lab practical specimen — every item stays subject-tagged for college exams and future LET Science prep.</p>
           <div><button type="button" class="btn btn-primary" data-action="new-study-item" data-item-type="recall">+ Add Recall Card</button></div>
         </div>`;
     } else {
@@ -142,10 +193,10 @@ export function renderPracticeView(state, ctx) {
             : `<div class="prose-body">${renderRichStudyMarkdown(current.answer || '')}</div>`;
 
       bodyHtml = `
-        <section class="card" aria-label="5-minute calm recall">
+        <section class="card" aria-label="5-minute calm Science recall">
           <div class="row-between">
             <div class="row">
-              <span class="pill pill-green">${escapeHtml(subj?.code || 'Study Deck')}</span>
+              <span class="pill pill-green">${escapeHtml(subj?.code || 'Science Deck')}</span>
               ${confidencePill(current.confidence)}
               <span class="muted tabular">Card ${activeIdx + 1} of ${recallDeck.length}</span>
             </div>
@@ -175,20 +226,22 @@ export function renderPracticeView(state, ctx) {
   return `
     <header class="row-between">
       <div class="stack" style="gap:4px;">
-        <h1 class="display-title">Practice &amp; Formulas</h1>
-        <p class="muted">3-Mode Study Deck · Every question stays subject-tagged for college exams and future LET / teaching prep.</p>
+        <h1 class="display-title">Practice &amp; Science Deck</h1>
+        <p class="muted">4-Mode BSEd Science Deck · Equations &amp; Laws, Worked Examples, 5-Min Recall, and Lab Practical Specimen ID.</p>
       </div>
       <div class="row">
-        <button type="button" class="btn btn-primary" data-action="new-study-item" data-item-type="${mode === 'examples' ? 'worked_example' : mode === 'formulas' ? 'formula' : 'recall'}">+ Add Study Item</button>
+        <button type="button" class="btn btn-soft" data-action="open-science-ref">Periodic Table &amp; Units</button>
+        <button type="button" class="btn btn-primary" data-action="new-study-item" data-item-type="${mode === 'examples' ? 'worked_example' : mode === 'formulas' ? 'formula' : mode === 'practical' ? 'specimen_id' : 'recall'}">+ Add Study Item</button>
       </div>
     </header>
 
     <div class="card">
       <div class="row-between">
-        <div class="seg-tabs" role="tablist" aria-label="Study mode">
-          <button type="button" class="seg-tab" role="tab" aria-selected="${mode === 'formulas'}" data-practice-mode="formulas">Formulas (${formulas.length})</button>
+        <div class="seg-tabs" role="tablist" aria-label="Science study mode">
+          <button type="button" class="seg-tab" role="tab" aria-selected="${mode === 'formulas'}" data-practice-mode="formulas">Laws &amp; Equations (${formulas.length})</button>
           <button type="button" class="seg-tab" role="tab" aria-selected="${mode === 'examples'}" data-practice-mode="examples">Worked Examples (${examples.length})</button>
           <button type="button" class="seg-tab" role="tab" aria-selected="${mode === 'recall'}" data-practice-mode="recall">5-Min Recall (${recallDeck.length})</button>
+          <button type="button" class="seg-tab" role="tab" aria-selected="${mode === 'practical'}" data-practice-mode="practical">Lab Practical / ID (${practicals.length})</button>
         </div>
 
         <div class="row">

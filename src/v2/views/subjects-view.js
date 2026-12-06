@@ -1,8 +1,9 @@
 /**
- * Pedagogo Desk V2 — Semester, Subjects & Editable Weekly Timetable Hub (Fixes PW-BUG-04)
+ * Pedagogo Desk V2 — BSEd Major in Science Subjects, CHED Catalog & Lecture/Lab Timetable Hub
  */
 import { escapeHtml } from '../../utils/sanitize.js';
 import { SUBJECT_COLOR_PALETTE } from '../idb-store.js';
+import { branchInfoFor } from '../science-reference.js';
 
 const DAYS = [
   { id: 1, name: 'Monday', short: 'Mon' },
@@ -29,7 +30,8 @@ export function renderSubjectsView(state) {
             const itemCount = studyItems.filter((i) => i.subjectId === s.id).length;
             const openTasks = tasks.filter((t) => t.subjectId === s.id && !t.completed).length;
             const exams = Array.isArray(s.examDates) ? s.examDates : [];
-            const borderHex = colorHexFor(s.colorToken);
+            const branch = branchInfoFor(s.scienceBranch || 'biology');
+            const borderHex = colorHexFor(s.colorToken || branch.colorToken);
 
             const examPills = exams
               .map(
@@ -45,7 +47,10 @@ export function renderSubjectsView(state) {
               <article class="card" style="border-top: 4px solid ${escapeHtml(borderHex)};">
                 <div class="row-between">
                   <div>
-                    <span class="pill pill-green">${escapeHtml(s.code || 'SUBJ')}</span>
+                    <div class="row" style="gap:6px;">
+                      <span class="pill pill-green">${escapeHtml(s.code || 'SCI')}</span>
+                      <span class="pill pill-violet">${escapeHtml(branch.shortLabel)}</span>
+                    </div>
                     <h3 style="margin-top:6px;">${escapeHtml(s.title)}</h3>
                     <p class="muted">${escapeHtml(s.instructor || 'Instructor TBA')}</p>
                   </div>
@@ -61,7 +66,7 @@ export function renderSubjectsView(state) {
                 </div>
                 ${examPills ? `<div class="row">${examPills}</div>` : ''}
                 <div class="row">
-                  <button type="button" class="btn btn-soft btn-sm" data-action="add-slot-for" data-subject-id="${escapeHtml(s.id)}">+ Class Time</button>
+                  <button type="button" class="btn btn-soft btn-sm" data-action="add-slot-for" data-subject-id="${escapeHtml(s.id)}">+ Lec / Lab Time</button>
                   <button type="button" class="btn btn-soft btn-sm" data-action="add-exam-for" data-subject-id="${escapeHtml(s.id)}">+ Quiz / Exam</button>
                   <button type="button" class="btn btn-sm" data-action="practice-subject" data-subject-id="${escapeHtml(s.id)}">Practice</button>
                 </div>
@@ -70,14 +75,15 @@ export function renderSubjectsView(state) {
           .join('')
       : `
         <div class="card">
-          <h3>No subjects added yet</h3>
-          <p class="muted">Add your current semester courses (for example, Calculus 1, General Chemistry, Facilitating Learner-Centered Teaching) to organize reviewers, formulas, and class times.</p>
-          <div>
-            <button type="button" class="btn btn-primary" data-action="new-subject">+ Add First Subject</button>
+          <h3>No BSEd Science subjects added yet</h3>
+          <p class="muted">Pick your current semester Science major courses from the 1-click <strong>CHED BSEd-Science Catalog</strong> (Biology, Chemistry, Physics, Earth &amp; Space, Science ProfEd) or add a custom course below.</p>
+          <div class="row">
+            <button type="button" class="btn btn-primary" data-action="open-ched-catalog">Pick CHED Science Subjects</button>
+            <button type="button" class="btn" data-action="new-subject">+ Add Custom Subject</button>
           </div>
         </div>`;
 
-  // Weekly 7-day timetable grid
+  // Weekly 7-day Lecture & Laboratory timetable grid
   const colsHtml = DAYS.map((day) => {
     const daySlots = [];
     for (const s of subjects) {
@@ -98,14 +104,18 @@ export function renderSubjectsView(state) {
             .map(({ subject, slot }) => {
               const st = `${String(slot.startHour).padStart(2, '0')}:${String(slot.startMinute).padStart(2, '0')}`;
               const en = `${String(slot.endHour).padStart(2, '0')}:${String(slot.endMinute).padStart(2, '0')}`;
+              const isLab = slot.slotKind === 'lab';
               return `
                 <div class="class-tile" style="border-left-color:${escapeHtml(colorHexFor(subject.colorToken))};">
                   <div class="row-between" style="gap:4px;">
                     <strong>${escapeHtml(subject.code || subject.title)}</strong>
                     <button type="button" style="border:none;background:none;cursor:pointer;color:var(--nest-muted);padding:0 3px;" data-action="delete-slot" data-subject-id="${escapeHtml(subject.id)}" data-slot-id="${escapeHtml(slot.id)}" aria-label="Delete ${escapeHtml(subject.code)} ${day.short} class">×</button>
                   </div>
-                  <span class="muted tabular" style="font-size:0.78rem;">${st}–${en}</span>
-                  <span class="muted" style="font-size:0.76rem;">${escapeHtml(slot.room || 'TBA')}</span>
+                  <div class="row" style="gap:4px;">
+                    <span class="pill ${isLab ? 'pill-warn' : 'pill-info'}" style="font-size:0.7rem;padding:1px 6px;">${isLab ? 'Lab' : 'Lec'}</span>
+                    <span class="muted tabular" style="font-size:0.76rem;">${st}–${en}</span>
+                  </div>
+                  <span class="muted" style="font-size:0.76rem;">${escapeHtml(slot.room || 'Room / Lab TBA')}</span>
                 </div>`;
             })
             .join('')
@@ -121,25 +131,29 @@ export function renderSubjectsView(state) {
   return `
     <header class="row-between">
       <div class="stack" style="gap:4px;">
-        <h1 class="display-title">Subjects &amp; Weekly Timetable</h1>
-        <p class="muted">${escapeHtml(profile.semesterLabel || 'Current Semester')} · Editable class schedule, color pills, and exam dates.</p>
+        <h1 class="display-title">BSEd Science Subjects &amp; Timetable</h1>
+        <p class="muted">${escapeHtml(profile.semesterLabel || 'Current Semester')} · Organize Biology, Chemistry, Physics, Earth &amp; Space, and Science ProfEd courses with Lecture &amp; Lab slots.</p>
       </div>
       <div class="row">
+        <button type="button" class="btn btn-soft" data-action="open-ched-catalog">CHED Science Catalog</button>
         <button type="button" class="btn btn-primary" data-action="new-subject">+ Add Subject</button>
       </div>
     </header>
 
-    <section class="card">
-      <div class="card-header">
-        <h2>Weekly Class Grid</h2>
-        <span class="muted">${profile.shareScheduleWithPartner ? 'Schedule sharing active (pause anytime in Settings)' : 'Private to you (enable optional partner schedule sharing in Settings)'}</span>
-      </div>
-      <div class="timetable-grid">${colsHtml}</div>
+    <section class="grid-2" aria-label="Science subjects list">
+      ${subjectCards}
     </section>
 
-    <section class="stack">
-      <h2>Your Subjects (${subjects.length})</h2>
-      <div class="grid-2">${subjectCards}</div>
+    <section class="card" aria-label="Weekly Lecture and Laboratory timetable">
+      <div class="card-header">
+        <div>
+          <h2>Weekly Lecture &amp; Lab Schedule</h2>
+          <p class="muted">Lab blocks are clearly tagged so you never forget your lab coat, goggles, or pre-lab notes.</p>
+        </div>
+      </div>
+      <div class="timetable-grid">
+        ${colsHtml}
+      </div>
     </section>
   `;
 }

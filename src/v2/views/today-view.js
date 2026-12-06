@@ -114,15 +114,17 @@ export function renderTodayView(state, ctx) {
           .map(({ subject, slot }) => {
             const st = `${String(slot.startHour).padStart(2, '0')}:${String(slot.startMinute).padStart(2, '0')}`;
             const en = `${String(slot.endHour).padStart(2, '0')}:${String(slot.endMinute).padStart(2, '0')}`;
+            const isLab = slot.slotKind === 'lab';
             return `
               <div class="slot-card">
                 <div class="slot-meta">
                   <div class="row">
                     <span class="pill pill-green">${escapeHtml(subject.code || subject.title)}</span>
+                    <span class="pill ${isLab ? 'pill-warn' : 'pill-info'}">${isLab ? 'Lab' : 'Lec'}</span>
                     <span class="muted tabular">${escapeHtml(st)} – ${escapeHtml(en)}</span>
                   </div>
                   <strong>${escapeHtml(subject.title)}</strong>
-                  <span class="muted">${escapeHtml(slot.room || 'Room TBA')}</span>
+                  <span class="muted">${escapeHtml(slot.room || 'Room / Lab TBA')}</span>
                 </div>
               </div>`;
           })

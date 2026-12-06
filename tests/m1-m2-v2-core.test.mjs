@@ -13,6 +13,14 @@ import {
 } from '../src/v2/companion-engine.js';
 import { renderFormulaHtml, renderRichStudyMarkdown } from '../src/v2/math-render.js';
 import { PedagogoCloudSync } from '../src/v2/cloud-sync.js';
+import {
+  BSED_SCIENCE_BRANCHES,
+  CHED_BSED_SCIENCE_CATALOG,
+  PERIODIC_ELEMENTS,
+  calculateMolarMass,
+  convertScienceUnit,
+  searchPeriodicElements,
+} from '../src/v2/science-reference.js';
 
 test('idb-store: defaults shareScheduleWithPartner to false (explicit consent required) and handles CRUD + outbox', async () => {
   const store = new PedagogoIdbStore();
@@ -20,6 +28,7 @@ test('idb-store: defaults shareScheduleWithPartner to false (explicit consent re
   assert.equal(initial.profile.shareScheduleWithPartner, false);
   assert.equal(initial.profile.scheduleShareConsentedAt, null);
   assert.equal(initial.profile.careerStage, 'student');
+  assert.equal(initial.profile.degreeTrack, 'BSED_SCIENCE');
 
   const sub = await store.saveEntity(
     'subjects',
@@ -162,6 +171,12 @@ test('math-render: renders fractions, roots, chemistry subscripts, and neutraliz
   assert.match(chemHtml, /→/);
   assert.match(chemHtml, /H<sub>2<\/sub>O/);
 
+  const inlineMd = renderRichStudyMarkdown('Combustion: $2H2 + O2 -> 2H2O$ and $\\int_0^1 x^2 dx = \\frac{1}{3}$ [Page 7]');
+  assert.match(inlineMd, /→/, 'Inline $...$ must not double-escape -> into -&gt;');
+  assert.equal(inlineMd.includes('&gt;'), false);
+  assert.match(inlineMd, /∫<sub>0<\/sub><sup>1<\/sup>/, 'LaTeX \\int_0^1 must render integral symbol');
+  assert.match(inlineMd, /source-pill">Page 7/);
+
   const xssHtml = renderRichStudyMarkdown('$$x^2 <script>alert(1)</script>$$ and <img src=x onerror=alert(1)> [Slide 4]');
   assert.equal(xssHtml.includes('<script>'), false);
   assert.equal(xssHtml.includes('<img'), false);
@@ -233,4 +248,49 @@ test('cloud-sync: pairs via code, pushes outbox, pulls deltas + cheer note, and 
 
   await sync.disconnect();
   assert.equal(sync.accessToken, null);
+});
+
+test('science-reference: 118 IUPAC elements, Molar Mass calculator, SI unit converter & CHED BSEd-Science catalog', () => {
+  assert.equal(PERIODIC_ELEMENTS.length, 118);
+  assert.ok(searchPeriodicElements('Fe').some((e) => e.name === 'Iron'));
+  assert.ok(searchPeriodicElements('Halogen').some((e) => e.symbol === 'Cl'));
+
+  const h2so4 = calculateMolarMass('H2SO4');
+  assert.equal(h2so4.ok, true);
+  assert.ok(Math.abs(h2so4.molarMass - 98.072) < 0.05);
+
+  const caoh2 = calculateMolarMass('Ca(OH)2');
+  assert.equal(caoh2.ok, true);
+  assert.ok(Math.abs(caoh2.molarMass - 74.093) < 0.05);
+
+  const hydrate = calculateMolarMass('CuSO4·5H2O');
+  assert.equal(hydrate.ok, true);
+  assert.ok(Math.abs(hydrate.molarMass - 249.68) < 0.1);
+
+  assert.equal(calculateMolarMass('Zz2').ok, false);
+
+  assert.equal(convertScienceUnit(25, '°C', 'K'), 298.15);
+  assert.equal(convertScienceUnit(1, 'atm', 'kPa'), 101.325);
+  assert.equal(convertScienceUnit(100, 'cal', 'J'), 418.4);
+
+  const branchesCovered = new Set(CHED_BSED_SCIENCE_CATALOG.map((c) => c.branch));
+  for (const req of ['biology', 'chemistry', 'physics', 'earth_space', 'science_profed']) {
+    assert.ok(branchesCovered.has(req), `CHED catalog must cover ${req}`);
+  }
+  assert.ok(BSED_SCIENCE_BRANCHES.length >= 5);
+});
+
+test('science-notation: renders chemical ions, phase states, scientific notation, and Biology binomial italics', () => {
+  const ionHtml = renderFormulaHtml('SO4^2- + Ca^2+ -> CaSO4(s)');
+  assert.match(ionHtml, /SO<sub>4<\/sub><sup>2−<\/sup>/);
+  assert.match(ionHtml, /Ca<sup>2\+<\/sup>/);
+  assert.match(ionHtml, /→/);
+  assert.match(ionHtml, /<sub class="chem-phase">\(s\)<\/sub>/);
+
+  const sciNot = renderFormulaHtml('N_A = 6.022e23');
+  assert.match(sciNot, /6\.022 × 10<sup>23<\/sup>/);
+
+  const bioMd = renderRichStudyMarkdown('Bacteria specimen: *Escherichia coli* in $H2O(l)$ [Slide 3]');
+  assert.match(bioMd, /<em>Escherichia coli<\/em>/);
+  assert.match(bioMd, /H<sub>2<\/sub>O<sub class="chem-phase">\(l\)<\/sub>/);
 });

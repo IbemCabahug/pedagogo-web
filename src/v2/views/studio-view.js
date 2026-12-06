@@ -5,7 +5,7 @@
  * Step 3: Save compact reviewer (syncs in KB to phone) + Send items to Practice Deck + Copy Study Prompt
  */
 import { escapeHtml } from '../../utils/sanitize.js';
-import { MATH_SYMBOL_TOOLBAR, renderRichStudyMarkdown } from '../math-render.js';
+import { SCIENCE_SYMBOL_TOOLBAR, renderRichStudyMarkdown } from '../math-render.js';
 
 export function renderStudioView(state, ctx) {
   const { subjects, reviewers } = state;
@@ -24,7 +24,7 @@ export function renderStudioView(state, ctx) {
     )
     .join('');
 
-  const toolbarHtml = MATH_SYMBOL_TOOLBAR.map(
+  const toolbarHtml = SCIENCE_SYMBOL_TOOLBAR.map(
     (sym) =>
       `<button type="button" class="sym-btn" data-insert-symbol="${escapeHtml(sym.insert)}" title="${escapeHtml(sym.title)}">${escapeHtml(sym.label)}</button>`,
   ).join('');
@@ -91,7 +91,7 @@ export function renderStudioView(state, ctx) {
         <div class="grid-2">
           <div class="field">
             <label for="studio-rev-title">Reviewer Title</label>
-            <input id="studio-rev-title" class="input" type="text" value="${escapeHtml(editing.title || '')}" placeholder="e.g., Ch. 3 Derivatives & Chain Rule">
+            <input id="studio-rev-title" class="input" type="text" value="${escapeHtml(editing.title || '')}" placeholder="e.g., Ch. 4 Stoichiometry & Limiting Reactants">
           </div>
           <div class="field">
             <label for="studio-rev-subject">Subject</label>
@@ -103,9 +103,12 @@ export function renderStudioView(state, ctx) {
         </div>
 
         <div class="field">
-          <label for="studio-rev-markdown">Compact Reviewer &amp; Formulas (use $...$ or $$...$$ for math/chemistry)</label>
-          <div class="symbol-toolbar" role="toolbar" aria-label="Math and science symbol toolbar">${toolbarHtml}</div>
-          <textarea id="studio-rev-markdown" class="textarea" style="min-height:220px;" placeholder="Extracted headings, formulas, and [Slide X] / [Page X] notes appear here…">${escapeHtml(editing.contentMarkdown || '')}</textarea>
+          <div class="row-between">
+            <label for="studio-rev-markdown">Compact Science Reviewer &amp; Equations (use $...$ or $$...$$ for chemical/physics notation, *Genus species* for taxonomy)</label>
+            <button type="button" class="btn btn-soft btn-sm" data-action="open-science-ref">Periodic Table &amp; Units</button>
+          </div>
+          <div class="symbol-toolbar" role="toolbar" aria-label="Science notation symbol toolbar">${toolbarHtml}</div>
+          <textarea id="studio-rev-markdown" class="textarea" style="min-height:220px;" placeholder="Extracted headings, chemical reactions, laws, processes, and [Slide X] / [Page X] notes appear here…">${escapeHtml(editing.contentMarkdown || '')}</textarea>
         </div>
 
         <div class="card" style="background:var(--nest-canvas);">

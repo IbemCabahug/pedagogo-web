@@ -22,7 +22,19 @@ import {
   parseMessengerAnnouncement,
   rateStudyItem,
 } from './companion-engine.js';
-import { MATH_SYMBOL_TOOLBAR, renderRichStudyMarkdown } from './math-render.js';
+import { SCIENCE_SYMBOL_TOOLBAR, renderRichStudyMarkdown } from './math-render.js';
+import {
+  BSED_SCIENCE_BRANCHES,
+  CHED_BSED_SCIENCE_CATALOG,
+  DEPED_SCIENCE_DOMAINS,
+  LAB_REPORT_TEMPLATE_SECTIONS,
+  PRE_LAB_SAFETY_DEFAULTS,
+  SCIENCE_CONSTANTS,
+  SCIENCE_UNITS_BY_GROUP,
+  calculateMolarMass,
+  convertScienceUnit,
+  searchPeriodicElements,
+} from './science-reference.js';
 import { renderTodayView } from './views/today-view.js';
 import { renderSubjectsView } from './views/subjects-view.js';
 import { renderStudioView } from './views/studio-view.js';
@@ -33,9 +45,9 @@ import { renderLessonView } from './views/lesson-view.js';
 const NAV_ITEMS = [
   { id: 'today', label: 'Today' },
   { id: 'subjects', label: 'Subjects & Schedule' },
-  { id: 'tasks', label: 'Tasks & Focus' },
+  { id: 'tasks', label: 'Tasks & Labs' },
   { id: 'studio', label: 'Reviewer Studio' },
-  { id: 'practice', label: 'Practice & Formulas' },
+  { id: 'practice', label: 'Practice & Science Deck' },
   { id: 'lesson', label: 'Demo Lesson Planner' },
 ];
 
@@ -65,6 +77,7 @@ class PedagogoV2App {
       practiceSubjectId: 'ALL',
       practiceMode: 'formulas',
       revealedSteps: new Map(),
+      revealedPracticals: new Set(),
       drillIndex: 0,
       drillAnswerShown: false,
       taskFilter: 'OPEN',
@@ -193,6 +206,7 @@ class PedagogoV2App {
           <nav class="nav-list">${navHtml}</nav>
 
           <div class="sidebar-utilities">
+            <button type="button" class="btn btn-soft btn-sm" data-action="open-science-ref">Science Reference</button>
             <button type="button" class="btn btn-sm" data-action="open-search-modal">Search (Ctrl+K)</button>
             <button type="button" class="btn btn-sm" data-action="open-focus-modal">Focus &amp; Calm</button>
             <button type="button" class="btn btn-sm" data-action="open-settings-modal">Sync, Backup &amp; Settings</button>
@@ -222,13 +236,8 @@ class PedagogoV2App {
     this.bindViewEvents();
   }
 
-  degreeLabel(track) {
-    switch (track) {
-      case 'BSED_MATH': return 'BSEd Mathematics';
-      case 'BSED_SCIENCE': return 'BSEd Science';
-      case 'BEED': return 'BEEd Elementary';
-      default: return 'Education';
-    }
+  degreeLabel() {
+    return 'BSEd Major in Science';
   }
 
   bindGlobalEvents() {
@@ -236,6 +245,9 @@ class PedagogoV2App {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         this.openSearchModal();
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        this.openScienceReferenceModal();
       } else if (e.key === 'Escape') {
         this.closeModal();
         if (this.sidebarOpen) {
@@ -259,6 +271,7 @@ class PedagogoV2App {
         this.activeView = btn.dataset.nav;
         this.sidebarOpen = false;
         this.render();
+        if (typeof window !== 'undefined') window.scrollTo(0, 0);
       });
     });
 
@@ -443,7 +456,10 @@ class PedagogoV2App {
         this.render();
         break;
 
-      // Subjects, Timetable & Exam Dates
+      // Subjects, CHED Science Catalog, Timetable & Exam Dates
+      case 'open-ched-catalog':
+        this.openChedCatalogModal();
+        break;
       case 'new-subject':
         this.openSubjectModal(null);
         break;
@@ -568,6 +584,11 @@ class PedagogoV2App {
         this.ctx.revealedSteps.set(data.itemId, 0);
         this.render();
         break;
+      case 'toggle-practical':
+        if (this.ctx.revealedPracticals.has(data.itemId)) this.ctx.revealedPracticals.delete(data.itemId);
+        else this.ctx.revealedPracticals.add(data.itemId);
+        this.render();
+        break;
       case 'reveal-drill-answer':
         this.ctx.drillAnswerShown = true;
         this.render();
@@ -600,12 +621,18 @@ class PedagogoV2App {
         break;
       }
 
-      // Tasks
+      // Tasks, Pre-Lab Prep & Lab Reports
       case 'new-task':
-        this.openTaskModal(null);
+        this.openTaskModal(null, 'study');
+        break;
+      case 'new-lab-report':
+        this.openTaskModal(null, 'lab_report');
         break;
       case 'edit-task':
         this.openTaskModal(this.state.tasks.find((t) => t.id === data.taskId) || null);
+        break;
+      case 'print-lab-report':
+        this.openLabReportPrintModal(this.state.tasks.find((t) => t.id === data.taskId) || null);
         break;
       case 'toggle-task': {
         const t = this.state.tasks.find((x) => x.id === data.taskId);
@@ -625,17 +652,21 @@ class PedagogoV2App {
         break;
       }
 
-      // Demo Lesson Planner
+      // Demo Lesson Planner (7Es Science Default)
       case 'new-lesson':
         this.ctx.activeLessonId = null;
         this.ctx.lessonDraft = {
           id: null,
-          templateType: '4As',
+          templateType: '7Es',
           title: '',
           topic: '',
           subjectId: '',
           gradeLevel: 'Grade 8',
           schoolHeader: this.state.profile.schoolDefault || '',
+          scienceDomain: DEPED_SCIENCE_DOMAINS[0],
+          anchoringPhenomenon: '',
+          labSafetyPrecautions: '',
+          commonMisconceptions: '',
           objectives: '',
           sections: {},
           imsChecklist: [],
@@ -667,6 +698,9 @@ class PedagogoV2App {
         break;
 
       // Utility Modals
+      case 'open-science-ref':
+        this.openScienceReferenceModal();
+        break;
       case 'open-paste-modal':
         this.openPasteAnnouncementModal();
         break;
@@ -797,6 +831,15 @@ class PedagogoV2App {
     const imsRaw = document.getElementById('lp-ims')?.value || '';
     const imsChecklist = imsRaw.split('\n').map((s) => s.trim()).filter(Boolean);
 
+    const scienceDomain = document.getElementById('lp-domain')?.value || DEPED_SCIENCE_DOMAINS[0];
+    const anchoringPhenomenon = document.getElementById('lp-phenomenon')?.value?.trim() || '';
+    const labSafetyPrecautions = document.getElementById('lp-safety')?.value?.trim() || '';
+    const commonMisconceptions = document.getElementById('lp-misconceptions')?.value?.trim() || '';
+    sections._scienceDomain = scienceDomain;
+    sections._anchoringPhenomenon = anchoringPhenomenon;
+    sections._labSafetyPrecautions = labSafetyPrecautions;
+    sections._commonMisconceptions = commonMisconceptions;
+
     return {
       ...base,
       title: document.getElementById('lp-title')?.value?.trim() || '',
@@ -804,6 +847,10 @@ class PedagogoV2App {
       subjectId: document.getElementById('lp-subject')?.value || null,
       gradeLevel: document.getElementById('lp-grade')?.value?.trim() || 'Grade 8',
       topic: document.getElementById('lp-topic')?.value?.trim() || '',
+      scienceDomain,
+      anchoringPhenomenon,
+      labSafetyPrecautions,
+      commonMisconceptions,
       objectives: document.getElementById('lp-objectives')?.value?.trim() || '',
       sections,
       imsChecklist,
@@ -814,7 +861,7 @@ class PedagogoV2App {
   async saveActiveLessonPlan() {
     const draft = this.readLessonFormIntoDraft();
     if (!draft.title) {
-      this.toast('Add a lesson plan title first.');
+      this.toast('Add a Science lesson plan title first.');
       return;
     }
     const saved = await this.store.saveEntity(
@@ -822,7 +869,7 @@ class PedagogoV2App {
       {
         ...draft,
         id: draft.id || createId('lp'),
-        templateType: draft.templateType || '4As',
+        templateType: draft.templateType || '7Es',
       },
       { entityType: 'lesson_plan' },
     );
@@ -920,38 +967,43 @@ class PedagogoV2App {
     const p = this.state.profile;
     this.openModal(
       `
+      <span class="pill pill-green" style="width:fit-content;">BSEd Major in Science</span>
       <h2>Welcome to Pedagogo Desk</h2>
-      <p class="muted">Let's personalize your calm study workspace in 20 seconds — zero sample clutter, editable anytime.</p>
+      <p class="muted">Your private, offline-first study workspace built specifically for a BSEd Science college student — zero sample clutter, editable anytime.</p>
       <form id="form-onboarding" class="stack">
         <div class="field">
           <label for="ob-name">Your first name (for greetings)</label>
           <input id="ob-name" class="input" type="text" value="${escapeHtml(p.displayName || '')}" placeholder="e.g., Thea">
         </div>
-        <div class="field">
-          <label for="ob-track">Education degree &amp; major</label>
-          <select id="ob-track" class="select">
-            <option value="BSED_MATH" ${p.degreeTrack === 'BSED_MATH' ? 'selected' : ''}>BSEd — Mathematics</option>
-            <option value="BSED_SCIENCE" ${p.degreeTrack === 'BSED_SCIENCE' ? 'selected' : ''}>BSEd — Science</option>
-            <option value="BEED" ${p.degreeTrack === 'BEED' ? 'selected' : ''}>BEEd — Elementary Education</option>
-            <option value="OTHER" ${p.degreeTrack === 'OTHER' ? 'selected' : ''}>Other Education Track</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="ob-goal">Current semester goal line</label>
-          <input id="ob-goal" class="input" type="text" value="${escapeHtml(p.semesterGoal || '2nd Year · Future Teacher')}">
+        <div class="grid-2">
+          <div class="field">
+            <label for="ob-sem">Current Semester</label>
+            <input id="ob-sem" class="input" type="text" value="${escapeHtml(p.semesterLabel || '1st Sem · BSEd Science')}" placeholder="e.g., 1st Sem 2026–2027">
+          </div>
+          <div class="field">
+            <label for="ob-goal">Semester Goal Line</label>
+            <input id="ob-goal" class="input" type="text" value="${escapeHtml(p.semesterGoal || 'BSEd Science · Future Science Educator')}">
+          </div>
         </div>
         <div class="notice-info">
           <label class="row" style="align-items:flex-start;cursor:pointer;">
             <input type="checkbox" id="ob-share-consent" ${p.shareScheduleWithPartner ? 'checked' : ''} style="margin-top:4px;">
-            <span><strong>Optional partner schedule sharing (explicit consent):</strong> Let my partner see only my class schedule &amp; exam dates in The Nest calendar so he knows when I'm busy. Notes, reviewers, and scores always stay 100% private.</span>
+            <span><strong>Optional partner schedule sharing (explicit consent):</strong> Let my partner see only my class schedule &amp; exam dates in The Nest calendar so he knows when I'm busy. Notes, reviewers, lab reports, and scores always stay 100% private.</span>
           </label>
         </div>
         <div class="row" style="justify-content:flex-end;">
-          <button type="submit" class="btn btn-primary">Start Fresh</button>
+          <button type="submit" class="btn" data-ob-next="blank">Start Blank</button>
+          <button type="submit" class="btn btn-primary" data-ob-next="catalog">Pick My Science Subjects →</button>
         </div>
       </form>`,
       {
         onMount: (panel) => {
+          let nextAction = 'catalog';
+          panel.querySelectorAll('[data-ob-next]').forEach((b) => {
+            b.addEventListener('click', () => {
+              nextAction = b.dataset.obNext || 'blank';
+            });
+          });
           panel.querySelector('#form-onboarding')?.addEventListener('submit', async (e) => {
             e.preventDefault();
             const consented = Boolean(panel.querySelector('#ob-share-consent')?.checked);
@@ -960,8 +1012,9 @@ class PedagogoV2App {
               {
                 ...this.state.profile,
                 displayName: panel.querySelector('#ob-name')?.value?.trim() || '',
-                degreeTrack: panel.querySelector('#ob-track')?.value || 'BSED_MATH',
-                semesterGoal: panel.querySelector('#ob-goal')?.value?.trim() || 'College Study',
+                degreeTrack: 'BSED_SCIENCE',
+                semesterLabel: panel.querySelector('#ob-sem')?.value?.trim() || 'Current Semester',
+                semesterGoal: panel.querySelector('#ob-goal')?.value?.trim() || 'BSEd Science · Future Science Educator',
                 shareScheduleWithPartner: consented,
                 scheduleShareConsentedAt: consented ? new Date().toISOString() : null,
                 onboardingCompleted: true,
@@ -969,7 +1022,90 @@ class PedagogoV2App {
               { entityType: 'profile' },
             );
             this.closeModal();
-            this.toast('Workspace ready — welcome!');
+            this.toast('BSEd Science workspace ready — welcome!');
+            await this.reloadAndRender({ triggerSync: true });
+            if (nextAction === 'catalog') {
+              this.openChedCatalogModal();
+            }
+          });
+        },
+      },
+    );
+  }
+
+  openChedCatalogModal() {
+    const existingCodes = new Set(this.state.subjects.map((s) => String(s.code || '').toUpperCase()));
+    const groupsHtml = BSED_SCIENCE_BRANCHES.filter((b) => b.id !== 'general')
+      .map((branch) => {
+        const items = CHED_BSED_SCIENCE_CATALOG.filter((c) => c.branch === branch.id);
+        if (items.length === 0) return '';
+        return `
+          <div class="stack" style="gap:6px;">
+            <strong style="font-size:0.88rem;color:var(--study-on-accent-soft);">${escapeHtml(branch.label)}</strong>
+            <div class="grid-2" style="gap:8px;">
+              ${items
+                .map((item) => {
+                  const already = existingCodes.has(item.code.toUpperCase());
+                  return `
+                    <label class="slot-card" style="padding:8px 10px;cursor:pointer;${already ? 'opacity:0.6;' : ''}">
+                      <span class="row" style="align-items:flex-start;flex-wrap:nowrap;gap:8px;">
+                        <input type="checkbox" name="ched-course" value="${escapeHtml(item.code)}" ${already ? 'disabled checked' : ''}>
+                        <span>
+                          <strong>${escapeHtml(item.code)}</strong> ${item.hasLab ? '<span class="pill pill-warn" style="font-size:0.68rem;padding:1px 6px;">Lec+Lab</span>' : ''}<br>
+                          <span class="muted" style="font-size:0.8rem;">${escapeHtml(item.title)}</span>
+                        </span>
+                      </span>
+                    </label>`;
+                })
+                .join('')}
+            </div>
+          </div>`;
+      })
+      .join('');
+
+    this.openModal(
+      `
+      <span class="pill pill-green" style="width:fit-content;">CHED CMO No. 75, s. 2017</span>
+      <h2>Pick Your BSEd Science Major Subjects</h2>
+      <p class="muted">Check only the subjects you are taking this semester — all course codes and titles stay 100% editable afterwards.</p>
+      <form id="form-ched-catalog" class="stack" style="max-height:58dvh;overflow-y:auto;padding-right:4px;">
+        ${groupsHtml}
+      </form>
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn" data-close-modal>Cancel</button>
+        <button type="button" class="btn btn-primary" id="btn-add-ched-selected">Add Selected Subjects</button>
+      </div>`,
+      {
+        onMount: (panel) => {
+          panel.querySelector('#btn-add-ched-selected')?.addEventListener('click', async () => {
+            const picked = Array.from(panel.querySelectorAll('input[name="ched-course"]:checked:not(:disabled)')).map(
+              (el) => el.value,
+            );
+            if (picked.length === 0) {
+              this.closeModal();
+              return;
+            }
+            for (const code of picked) {
+              const meta = CHED_BSED_SCIENCE_CATALOG.find((c) => c.code === code);
+              if (!meta) continue;
+              await this.store.saveEntity(
+                'subjects',
+                {
+                  id: createId('sub'),
+                  code: meta.code,
+                  title: meta.title,
+                  scienceBranch: meta.branch,
+                  colorToken: meta.colorToken,
+                  instructor: '',
+                  scheduleSlots: [],
+                  examDates: [],
+                },
+                { entityType: 'subject' },
+              );
+            }
+            this.closeModal();
+            this.activeView = 'subjects';
+            this.toast(`Added ${picked.length} BSEd Science subject${picked.length === 1 ? '' : 's'}!`);
             await this.reloadAndRender({ triggerSync: true });
           });
         },
@@ -981,27 +1117,36 @@ class PedagogoV2App {
     const colorOpts = SUBJECT_COLOR_PALETTE.map(
       (c) => `<option value="${c.id}" ${(existing?.colorToken || 'green') === c.id ? 'selected' : ''}>${c.label}</option>`,
     ).join('');
+    const branchOpts = BSED_SCIENCE_BRANCHES.map(
+      (b) => `<option value="${b.id}" ${(existing?.scienceBranch || 'biology') === b.id ? 'selected' : ''}>${escapeHtml(b.label)}</option>`,
+    ).join('');
     this.openModal(
       `
-      <h2>${existing ? 'Edit Subject' : 'Add Subject'}</h2>
+      <h2>${existing ? 'Edit Science Subject' : 'Add Science Subject'}</h2>
       <form id="form-subject" class="stack">
         <div class="grid-2">
           <div class="field">
             <label for="sub-code">Subject Code</label>
-            <input id="sub-code" class="input" required value="${escapeHtml(existing?.code || '')}" placeholder="e.g., MATH 201">
+            <input id="sub-code" class="input" required value="${escapeHtml(existing?.code || '')}" placeholder="e.g., CHEM 101 / BIO 201">
+          </div>
+          <div class="field">
+            <label for="sub-branch">Science Discipline</label>
+            <select id="sub-branch" class="select">${branchOpts}</select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="sub-title">Subject Title</label>
+          <input id="sub-title" class="input" required value="${escapeHtml(existing?.title || '')}" placeholder="e.g., Inorganic Chemistry / General Zoology">
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label for="sub-inst">Instructor (Optional)</label>
+            <input id="sub-inst" class="input" value="${escapeHtml(existing?.instructor || '')}" placeholder="Prof. Name">
           </div>
           <div class="field">
             <label for="sub-color">Color Pill</label>
             <select id="sub-color" class="select">${colorOpts}</select>
           </div>
-        </div>
-        <div class="field">
-          <label for="sub-title">Subject Title</label>
-          <input id="sub-title" class="input" required value="${escapeHtml(existing?.title || '')}" placeholder="e.g., Calculus 1 / General Chemistry">
-        </div>
-        <div class="field">
-          <label for="sub-inst">Instructor (Optional)</label>
-          <input id="sub-inst" class="input" value="${escapeHtml(existing?.instructor || '')}" placeholder="Prof. Name">
         </div>
         <div class="row" style="justify-content:flex-end;">
           <button type="button" class="btn" data-close-modal>Cancel</button>
@@ -1010,6 +1155,12 @@ class PedagogoV2App {
       </form>`,
       {
         onMount: (panel) => {
+          const branchSel = panel.querySelector('#sub-branch');
+          const colorSel = panel.querySelector('#sub-color');
+          branchSel?.addEventListener('change', () => {
+            const match = BSED_SCIENCE_BRANCHES.find((b) => b.id === branchSel.value);
+            if (match && colorSel) colorSel.value = match.colorToken;
+          });
           panel.querySelector('#form-subject')?.addEventListener('submit', async (e) => {
             e.preventDefault();
             await this.store.saveEntity(
@@ -1018,6 +1169,7 @@ class PedagogoV2App {
                 id: existing?.id || createId('sub'),
                 code: panel.querySelector('#sub-code').value.trim(),
                 title: panel.querySelector('#sub-title').value.trim(),
+                scienceBranch: panel.querySelector('#sub-branch').value || 'biology',
                 colorToken: panel.querySelector('#sub-color').value,
                 instructor: panel.querySelector('#sub-inst').value.trim(),
                 scheduleSlots: existing?.scheduleSlots || [],
@@ -1026,7 +1178,7 @@ class PedagogoV2App {
               { entityType: 'subject' },
             );
             this.closeModal();
-            this.toast('Subject saved.');
+            this.toast('Science subject saved.');
             await this.reloadAndRender({ triggerSync: true });
           });
         },
@@ -1039,14 +1191,23 @@ class PedagogoV2App {
     if (!subj) return;
     this.openModal(
       `
-      <h2>Add Class Time · ${escapeHtml(subj.code)}</h2>
+      <h2>Add Lecture or Lab Time · ${escapeHtml(subj.code)}</h2>
       <form id="form-slot" class="stack">
-        <div class="field">
-          <label for="slot-day">Day of Week</label>
-          <select id="slot-day" class="select">
-            <option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option>
-            <option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="7">Sunday</option>
-          </select>
+        <div class="grid-2">
+          <div class="field">
+            <label for="slot-day">Day of Week</label>
+            <select id="slot-day" class="select">
+              <option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option>
+              <option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="7">Sunday</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="slot-kind">Session Type</label>
+            <select id="slot-kind" class="select">
+              <option value="lecture">Lecture (Lec)</option>
+              <option value="lab">Laboratory (Lab)</option>
+            </select>
+          </div>
         </div>
         <div class="grid-2">
           <div class="field">
@@ -1059,8 +1220,8 @@ class PedagogoV2App {
           </div>
         </div>
         <div class="field">
-          <label for="slot-room">Room / Building</label>
-          <input id="slot-room" class="input" placeholder="e.g., Room 204 / Online">
+          <label for="slot-room">Room / Laboratory</label>
+          <input id="slot-room" class="input" placeholder="e.g., Chem Lab 2 / Bio Room 304">
         </div>
         <div class="row" style="justify-content:flex-end;">
           <button type="button" class="btn" data-close-modal>Cancel</button>
@@ -1078,6 +1239,7 @@ class PedagogoV2App {
               {
                 id: createId('slot'),
                 dayOfWeek: Number(panel.querySelector('#slot-day').value),
+                slotKind: panel.querySelector('#slot-kind').value === 'lab' ? 'lab' : 'lecture',
                 startHour: sh,
                 startMinute: sm,
                 endHour: eh,
@@ -1139,43 +1301,64 @@ class PedagogoV2App {
 
   openStudyItemModal(existing, defaultType = 'formula') {
     const type = existing?.itemType || defaultType;
-    const toolbar = MATH_SYMBOL_TOOLBAR.map(
+    const toolbar = SCIENCE_SYMBOL_TOOLBAR.map(
       (sym) => `<button type="button" class="sym-btn" data-modal-sym="${escapeHtml(sym.insert)}" title="${escapeHtml(sym.title)}">${escapeHtml(sym.label)}</button>`,
     ).join('');
+    const allPhotos = this.state.reviewers.flatMap((r) =>
+      (r.photoAttachments || []).map((p) => ({ ...p, reviewerTitle: r.title })),
+    );
 
     this.openModal(
       `
-      <h2>${existing ? 'Edit Study Item' : 'Add Study Item'}</h2>
+      <h2>${existing ? 'Edit Science Study Item' : 'Add Science Study Item'}</h2>
       <form id="form-study-item" class="stack">
         <div class="grid-2">
           <div class="field">
             <label for="si-type">Mode / Type</label>
             <select id="si-type" class="select">
-              <option value="formula" ${type === 'formula' ? 'selected' : ''}>Formula / Equation Card</option>
+              <option value="formula" ${type === 'formula' ? 'selected' : ''}>Science Law / Equation Card</option>
               <option value="worked_example" ${type === 'worked_example' ? 'selected' : ''}>Step-by-Step Worked Example</option>
               <option value="recall" ${type === 'recall' ? 'selected' : ''}>Concept / Quiz Recall Card</option>
+              <option value="specimen_id" ${type === 'specimen_id' ? 'selected' : ''}>Lab Practical / Specimen ID Card</option>
             </select>
           </div>
           <div class="field">
-            <label for="si-subject">Subject</label>
+            <label for="si-subject">Science Subject</label>
             <select id="si-subject" class="select">
-              <option value="">General</option>
+              <option value="">General Science</option>
               ${this.state.subjects.map((s) => `<option value="${escapeHtml(s.id)}" ${(existing?.subjectId || this.ctx.practiceSubjectId) === s.id ? 'selected' : ''}>${escapeHtml(s.code)} — ${escapeHtml(s.title)}</option>`).join('')}
             </select>
           </div>
         </div>
         <div class="field">
-          <label for="si-prompt">Question / Concept / Problem Statement</label>
-          <textarea id="si-prompt" class="textarea" required style="min-height:74px;" placeholder="e.g., Solve 2x^2 - 5x - 3 = 0 by factoring">${escapeHtml(existing?.prompt || '')}</textarea>
+          <label for="si-prompt">Question, Specimen Prompt, or Problem Statement</label>
+          <textarea id="si-prompt" class="textarea" required style="min-height:74px;" placeholder="e.g., Find moles of H2SO4 in 49.04 g / Identify the organelle labeled A in onion root tip">${escapeHtml(existing?.prompt || '')}</textarea>
         </div>
         <div class="field">
-          <label for="si-answer">Formula, Answer, or Worked Steps (for Worked Examples, put 1 step per line)</label>
+          <label for="si-answer">Equation, Answer, Specimen ID, or Steps (for Worked Examples, 1 step per line)</label>
           <div class="symbol-toolbar">${toolbar}</div>
-          <textarea id="si-answer" class="textarea" required style="min-height:110px;" placeholder="e.g., \\frac{-b ± \\sqrt{b^2 - 4ac}}{2a}">${escapeHtml(type === 'worked_example' && Array.isArray(existing?.steps) && existing.steps.length ? existing.steps.join('\n') : existing?.answer || '')}</textarea>
+          <textarea id="si-answer" class="textarea" required style="min-height:110px;" placeholder="e.g., 2H2(g) + O2(g) -> 2H2O(l)  or  PV = nRT  or  *Mitosis — Metaphase*">${escapeHtml(type === 'worked_example' && Array.isArray(existing?.steps) && existing.steps.length ? existing.steps.join('\n') : existing?.answer || '')}</textarea>
         </div>
+        ${
+          allPhotos.length > 0
+            ? `
+            <div class="field">
+              <label for="si-photo">Link Synced Specimen / Lab Photo (Optional — for Lab Practical ID)</label>
+              <select id="si-photo" class="select">
+                <option value="">None</option>
+                ${allPhotos
+                  .map(
+                    (ph) =>
+                      `<option value="${escapeHtml(ph.objectKey)}" ${existing?.photoAttachment?.objectKey === ph.objectKey ? 'selected' : ''}>${escapeHtml(ph.caption || 'Photo')} · ${escapeHtml(ph.reviewerTitle)} (${Math.max(1, Math.round((ph.bytes || 0) / 1024))} KB)</option>`,
+                  )
+                  .join('')}
+              </select>
+            </div>`
+            : ''
+        }
         <div class="field">
-          <label for="si-source">Source Slide / Page (Optional)</label>
-          <input id="si-source" class="input" value="${escapeHtml(existing?.sourceSlideRef || '')}" placeholder="e.g., [Slide 4] or Ch. 2 p. 18">
+          <label for="si-source">Source Slide / Lab Manual Page (Optional)</label>
+          <input id="si-source" class="input" value="${escapeHtml(existing?.sourceSlideRef || '')}" placeholder="e.g., [Slide 4] or Lab Manual Exp. 3">
         </div>
         <div class="row" style="justify-content:flex-end;">
           <button type="button" class="btn" data-close-modal>Cancel</button>
@@ -1198,6 +1381,8 @@ class PedagogoV2App {
             const chosenType = panel.querySelector('#si-type').value;
             const ansRaw = panel.querySelector('#si-answer').value.trim();
             const steps = chosenType === 'worked_example' ? ansRaw.split('\n').map((x) => x.trim()).filter(Boolean) : [];
+            const chosenPhotoKey = panel.querySelector('#si-photo')?.value || '';
+            const chosenPhoto = chosenPhotoKey ? allPhotos.find((p) => p.objectKey === chosenPhotoKey) || existing?.photoAttachment || null : null;
             await this.store.saveEntity(
               'study_items',
               {
@@ -1207,6 +1392,9 @@ class PedagogoV2App {
                 prompt: panel.querySelector('#si-prompt').value.trim(),
                 answer: ansRaw,
                 steps,
+                photoAttachment: chosenPhoto
+                  ? { objectKey: chosenPhoto.objectKey, bytes: chosenPhoto.bytes, caption: chosenPhoto.caption }
+                  : null,
                 sourceSlideRef: panel.querySelector('#si-source').value.trim(),
                 confidence: existing?.confidence || 'new',
                 leitnerBox: existing?.leitnerBox || 1,
@@ -1215,7 +1403,7 @@ class PedagogoV2App {
               { entityType: 'study_item' },
             );
             this.closeModal();
-            this.toast('Study item saved.');
+            this.toast('Science study item saved.');
             await this.reloadAndRender({ triggerSync: true });
           });
         },
@@ -1223,72 +1411,289 @@ class PedagogoV2App {
     );
   }
 
-  openTaskModal(existing) {
+  openTaskModal(existing, defaultKind = 'study') {
+    const initKind = existing?.taskKind || defaultKind || 'study';
+    const labFieldsHtml = LAB_REPORT_TEMPLATE_SECTIONS.map(
+      (sec) => `
+        <div class="field">
+          <label for="lr-${escapeHtml(sec.key)}">${escapeHtml(sec.label)}</label>
+          <textarea id="lr-${escapeHtml(sec.key)}" class="textarea" data-lab-sec="${escapeHtml(sec.key)}" style="min-height:66px;">${escapeHtml(existing?.labReport?.[sec.key] || '')}</textarea>
+        </div>`,
+    ).join('');
+
     this.openModal(
       `
-      <h2>${existing ? 'Edit Task' : 'Add School Task'}</h2>
+      <h2>${existing ? 'Edit Science Task / Lab' : initKind === 'lab_report' ? 'New Lab Prep / Lab Report' : 'Add Science Task'}</h2>
       <form id="form-task" class="stack">
-        <div class="field">
-          <label for="t-title">Task Title</label>
-          <input id="t-title" class="input" required value="${escapeHtml(existing?.title || '')}" placeholder="e.g., Finish Calculus Problem Set 3">
-        </div>
-        <div class="grid-3">
+        <div class="grid-2">
           <div class="field">
-            <label for="t-subject">Subject</label>
+            <label for="t-kind">Type</label>
+            <select id="t-kind" class="select">
+              <option value="study" ${initKind === 'study' ? 'selected' : ''}>Study Assignment / Reading</option>
+              <option value="lab_prep" ${initKind === 'lab_prep' ? 'selected' : ''}>Pre-Lab Prep &amp; PPE Checklist</option>
+              <option value="lab_report" ${initKind === 'lab_report' ? 'selected' : ''}>Structured Lab Report Draft</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="t-subject">Science Subject</label>
             <select id="t-subject" class="select">
-              <option value="">General</option>
+              <option value="">General Science</option>
               ${this.state.subjects.map((s) => `<option value="${escapeHtml(s.id)}" ${existing?.subjectId === s.id ? 'selected' : ''}>${escapeHtml(s.code)}</option>`).join('')}
             </select>
           </div>
+        </div>
+        <div class="field">
+          <label for="t-title">Title</label>
+          <input id="t-title" class="input" required value="${escapeHtml(existing?.title || '')}" placeholder="e.g., Exp. 3 Acid-Base Titration Lab Report">
+        </div>
+        <div class="grid-2">
           <div class="field">
             <label for="t-due">Due Date</label>
             <input id="t-due" class="input" type="date" value="${escapeHtml(existing?.dueAt ? String(existing.dueAt).slice(0, 10) : '')}">
           </div>
           <div class="field">
             <label for="t-mins">Est. Minutes</label>
-            <input id="t-mins" class="input" type="number" min="5" max="180" value="${Number(existing?.estimatedMinutes || 20)}">
+            <input id="t-mins" class="input" type="number" min="5" max="240" value="${Number(existing?.estimatedMinutes || (initKind === 'lab_report' ? 45 : 20))}">
           </div>
         </div>
         <div class="field">
-          <label for="t-mats">Materials / IMs Needed (comma-separated)</label>
-          <input id="t-mats" class="input" value="${escapeHtml((existing?.materials || []).join(', '))}" placeholder="e.g., graphing paper, calculator">
+          <div class="row-between">
+            <label for="t-mats">Materials / Lab Apparatus / PPE (comma-separated)</label>
+            <button type="button" class="btn btn-soft btn-sm" id="btn-fill-prelab">Fill Pre-Lab Safety PPE</button>
+          </div>
+          <input id="t-mats" class="input" value="${escapeHtml((existing?.materials || []).join(', '))}" placeholder="e.g., lab gown, goggles, titration flask, lab manual">
         </div>
         <div class="field">
-          <label for="t-notes">Notes</label>
-          <textarea id="t-notes" class="textarea" style="min-height:72px;">${escapeHtml(existing?.notes || '')}</textarea>
+          <label for="t-notes">Quick Notes</label>
+          <textarea id="t-notes" class="textarea" style="min-height:66px;">${escapeHtml(existing?.notes || '')}</textarea>
+        </div>
+        <div id="lab-report-fields" class="stack" ${initKind === 'lab_report' ? '' : 'hidden'}>
+          <h3>Lab Report Draft Sections</h3>
+          ${labFieldsHtml}
         </div>
         <div class="row" style="justify-content:flex-end;">
           <button type="button" class="btn" data-close-modal>Cancel</button>
-          <button type="submit" class="btn btn-primary">Save Task</button>
+          <button type="submit" class="btn btn-primary">Save</button>
         </div>
       </form>`,
       {
         onMount: (panel) => {
+          const kindSel = panel.querySelector('#t-kind');
+          const labBox = panel.querySelector('#lab-report-fields');
+          const matsInput = panel.querySelector('#t-mats');
+          kindSel?.addEventListener('change', () => {
+            if (labBox) labBox.hidden = kindSel.value !== 'lab_report';
+          });
+          panel.querySelector('#btn-fill-prelab')?.addEventListener('click', () => {
+            if (matsInput) matsInput.value = PRE_LAB_SAFETY_DEFAULTS.join(', ');
+          });
           panel.querySelector('#form-task')?.addEventListener('submit', async (e) => {
             e.preventDefault();
             const subId = panel.querySelector('#t-subject').value || null;
             const subj = this.state.subjects.find((s) => s.id === subId);
             const dueVal = panel.querySelector('#t-due').value;
             const mats = panel.querySelector('#t-mats').value.split(',').map((m) => m.trim()).filter(Boolean);
+            const taskKind = panel.querySelector('#t-kind').value || 'study';
+            const labReport = {};
+            if (taskKind === 'lab_report') {
+              panel.querySelectorAll('[data-lab-sec]').forEach((el) => {
+                labReport[el.dataset.labSec] = el.value.trim();
+              });
+            }
             await this.store.saveEntity(
               'tasks',
               {
                 id: existing?.id || createId('tsk'),
                 subjectId: subId,
-                subjectCode: subj?.code || 'School',
+                subjectCode: subj?.code || 'Science',
+                taskKind,
                 title: panel.querySelector('#t-title').value.trim(),
                 dueAt: dueVal ? `${dueVal}T23:59:00.000Z` : null,
                 estimatedMinutes: Number(panel.querySelector('#t-mins').value || 20),
                 materials: mats,
+                labReport: taskKind === 'lab_report' ? labReport : undefined,
                 notes: panel.querySelector('#t-notes').value.trim(),
                 completed: Boolean(existing?.completed),
               },
               { entityType: 'task' },
             );
             this.closeModal();
-            this.toast('Task saved.');
+            this.toast(taskKind === 'lab_report' ? 'Lab report saved.' : 'Task saved.');
             await this.reloadAndRender({ triggerSync: true });
           });
+        },
+      },
+    );
+  }
+
+  openLabReportPrintModal(task) {
+    if (!task) return;
+    const subj = this.state.subjects.find((s) => s.id === task.subjectId);
+    const sections = LAB_REPORT_TEMPLATE_SECTIONS.map(
+      (sec) => `
+        <div class="stack" style="gap:4px;">
+          <strong>${escapeHtml(sec.label)}</strong>
+          <div class="prose-body">${renderRichStudyMarkdown(task.labReport?.[sec.key] || '—')}</div>
+        </div>`,
+    ).join('');
+    this.openModal(
+      `
+      <span class="pill pill-green" style="width:fit-content;">${escapeHtml(subj?.code || task.subjectCode || 'Science Lab Report')}</span>
+      <h2>${escapeHtml(task.title)}</h2>
+      <p class="muted">${escapeHtml(this.state.profile.displayName || 'BSEd Science Student')} · ${escapeHtml(this.state.profile.schoolDefault || 'BSEd Major in Science')}</p>
+      <div class="stack" style="gap:10px;border-top:1px solid var(--nest-border);padding-top:10px;">
+        ${sections}
+      </div>
+      <div class="row no-print" style="justify-content:flex-end;">
+        <button type="button" class="btn" data-close-modal>Close</button>
+        <button type="button" class="btn btn-primary" id="btn-print-lab-now">Print / Save PDF</button>
+      </div>`,
+      {
+        onMount: (panel) => {
+          panel.querySelector('#btn-print-lab-now')?.addEventListener('click', () => window.print());
+        },
+      },
+    );
+  }
+
+  /** Instant Offline Science Reference Overlay (Periodic Table + Molar Mass + SI Constants + Unit Converter) */
+  openScienceReferenceModal() {
+    const renderPeriodicRows = (q) => {
+      const list = searchPeriodicElements(q).slice(0, 36);
+      if (list.length === 0) return '<p class="muted">No matching element found.</p>';
+      return `<div class="ptable-grid">${list
+        .map(
+          (el) => `
+            <div class="ptable-cell">
+              <div class="row-between" style="font-size:0.72rem;color:var(--nest-muted);"><span>${el.number}</span><span>${el.mass}</span></div>
+              <strong style="font-size:1.1rem;color:var(--study-on-accent-soft);">${escapeHtml(el.symbol)}</strong>
+              <div style="font-size:0.74rem;line-height:1.2;">${escapeHtml(el.name)}</div>
+            </div>`,
+        )
+        .join('')}</div>`;
+    };
+
+    const constantsHtml = SCIENCE_CONSTANTS.map(
+      (c) => `
+        <div class="slot-card" style="padding:8px 12px;">
+          <div>
+            <strong>${escapeHtml(c.symbol)}</strong> — ${escapeHtml(c.name)}
+          </div>
+          <code class="inline-code">${escapeHtml(c.value)}</code>
+        </div>`,
+    ).join('');
+
+    this.openModal(
+      `
+      <div class="row-between">
+        <div>
+          <span class="pill pill-green">100% Offline Science Reference</span>
+          <h2 style="margin-top:4px;">Periodic Table, Molar Mass &amp; Constants</h2>
+        </div>
+        <button type="button" class="btn btn-sm" data-close-modal>Close</button>
+      </div>
+
+      <div class="seg-tabs" role="tablist" aria-label="Science reference tabs">
+        <button type="button" class="seg-tab" role="tab" aria-selected="true" data-ref-tab="periodic">Periodic Table &amp; Molar Mass</button>
+        <button type="button" class="seg-tab" role="tab" aria-selected="false" data-ref-tab="units">SI Constants &amp; Unit Converter</button>
+      </div>
+
+      <div id="ref-pane-periodic" class="stack">
+        <div class="card" style="padding:12px;background:var(--nest-canvas);">
+          <label for="ref-molar-input" style="font-weight:700;font-size:0.86rem;">Instant Molar Mass Calculator (g/mol)</label>
+          <div class="row">
+            <input id="ref-molar-input" class="input" style="flex:1;" value="H2SO4" placeholder="e.g., H2SO4, Ca(OH)2, CuSO4·5H2O, C6H12O6">
+          </div>
+          <div id="ref-molar-out" class="muted" style="font-size:0.86rem;"></div>
+        </div>
+        <div class="field">
+          <label for="ref-el-search">Search All 118 Elements (symbol, name, atomic #, or category)</label>
+          <input id="ref-el-search" class="input" type="search" placeholder="e.g., Na, Carbon, 26, Halogen, Noble Gas…">
+        </div>
+        <div id="ref-el-list" style="max-height:260px;overflow-y:auto;">${renderPeriodicRows('')}</div>
+      </div>
+
+      <div id="ref-pane-units" class="stack" hidden>
+        <div class="card" style="padding:12px;background:var(--nest-canvas);">
+          <strong style="font-size:0.88rem;">Quick SI Unit Converter</strong>
+          <div class="grid-3">
+            <select id="ref-u-group" class="select">
+              <option value="temperature">Temperature</option>
+              <option value="pressure">Pressure</option>
+              <option value="energy">Energy</option>
+              <option value="mass">Mass</option>
+              <option value="volume">Volume</option>
+              <option value="length">Length</option>
+            </select>
+            <input id="ref-u-val" class="input" type="number" step="any" value="25">
+            <div id="ref-u-res" class="pill pill-green" style="justify-content:center;font-size:0.95rem;">298.15 K</div>
+          </div>
+          <div class="grid-2">
+            <select id="ref-u-from" class="select"></select>
+            <select id="ref-u-to" class="select"></select>
+          </div>
+        </div>
+        <div class="stack" style="max-height:240px;overflow-y:auto;gap:6px;">
+          ${constantsHtml}
+        </div>
+      </div>`,
+      {
+        onMount: (panel) => {
+          const tabs = panel.querySelectorAll('[data-ref-tab]');
+          const pPer = panel.querySelector('#ref-pane-periodic');
+          const pUni = panel.querySelector('#ref-pane-units');
+          tabs.forEach((t) => {
+            t.addEventListener('click', () => {
+              const chosen = t.dataset.refTab;
+              tabs.forEach((b) => b.setAttribute('aria-selected', String(b.dataset.refTab === chosen)));
+              pPer.hidden = chosen !== 'periodic';
+              pUni.hidden = chosen !== 'units';
+            });
+          });
+
+          const molarIn = panel.querySelector('#ref-molar-input');
+          const molarOut = panel.querySelector('#ref-molar-out');
+          const updateMolar = () => {
+            const res = calculateMolarMass(molarIn.value);
+            if (!res.ok) {
+              molarOut.innerHTML = `<span style="color:var(--nest-danger);">${escapeHtml(res.error)}</span>`;
+              return;
+            }
+            const parts = res.breakdown.map((b) => `${b.symbol}: ${b.count}×${b.atomicMass}`).join(' · ');
+            molarOut.innerHTML = `<strong style="color:var(--study-on-accent-soft);font-size:1rem;">${res.molarMass} g/mol</strong> <span class="muted">(${escapeHtml(parts)})</span>`;
+          };
+          updateMolar();
+          molarIn?.addEventListener('input', updateMolar);
+
+          const elSearch = panel.querySelector('#ref-el-search');
+          const elList = panel.querySelector('#ref-el-list');
+          elSearch?.addEventListener('input', () => {
+            elList.innerHTML = renderPeriodicRows(elSearch.value);
+          });
+
+          const uGroup = panel.querySelector('#ref-u-group');
+          const uFrom = panel.querySelector('#ref-u-from');
+          const uTo = panel.querySelector('#ref-u-to');
+          const uVal = panel.querySelector('#ref-u-val');
+          const uRes = panel.querySelector('#ref-u-res');
+
+          const populateUnits = () => {
+            const units = SCIENCE_UNITS_BY_GROUP[uGroup.value] || ['°C', 'K'];
+            const opts = units.map((u) => `<option value="${escapeHtml(u)}">${escapeHtml(u)}</option>`).join('');
+            uFrom.innerHTML = opts;
+            uTo.innerHTML = opts;
+            if (units.length > 1) uTo.value = units[1];
+            recalcUnits();
+          };
+          const recalcUnits = () => {
+            const converted = convertScienceUnit(Number(uVal.value), uFrom.value, uTo.value);
+            uRes.textContent = converted === null ? '—' : `${converted} ${uTo.value}`;
+          };
+          populateUnits();
+          uGroup?.addEventListener('change', populateUnits);
+          uFrom?.addEventListener('change', recalcUnits);
+          uTo?.addEventListener('change', recalcUnits);
+          uVal?.addEventListener('input', recalcUnits);
         },
       },
     );
@@ -1301,7 +1706,7 @@ class PedagogoV2App {
       <p class="muted">Paste raw class GC text below — Pedagogo extracts the subject, deadline, and whether it's a Quiz/Exam or Task automatically offline.</p>
       <div class="field">
         <label for="gc-raw">Class Announcement</label>
-        <textarea id="gc-raw" class="textarea" placeholder="e.g., Reminder class: MATH 201 Quiz 2 on Friday, cover Chain Rule & Implicit Differentiation!"></textarea>
+        <textarea id="gc-raw" class="textarea" placeholder="e.g., Reminder class: CHEM 101 Quiz 2 on Friday, cover Stoichiometry & Limiting Reactants. Bring lab gown!"></textarea>
       </div>
       <div id="gc-preview" class="notice-info" hidden></div>
       <div class="row" style="justify-content:flex-end;">
@@ -1380,14 +1785,14 @@ class PedagogoV2App {
 
     this.openModal(
       `
-      <h2>Copy Study Prompt ($0 Bridge)</h2>
-      <p class="muted">Zero API keys or surprise bills. Copy this accuracy-checked prompt and paste into free Gemini or ChatGPT web whenever you want extra help with a tough Math/Science step.</p>
+      <h2>Copy Science Study Prompt (\$0 Bridge)</h2>
+      <p class="muted">Zero API keys or surprise bills. Copy this accuracy-checked Science prompt and paste into free Gemini or ChatGPT web whenever you want extra help with a tough Chemistry, Biology, Physics, or Earth Science concept.</p>
       <div class="field">
         <label for="cp-goal">What do you need help with?</label>
         <select id="cp-goal" class="select">
-          <option value="explain_step_by_step">Explain step-by-step &amp; check math/units</option>
-          <option value="worked_example">Generate 2 practice worked examples</option>
-          <option value="simplify_reviewer">Simplify dense text into bullets</option>
+          <option value="explain_step_by_step">Explain step-by-step, check units &amp; add classroom analogy</option>
+          <option value="worked_example">Generate 2 practice Science worked examples</option>
+          <option value="simplify_reviewer">Simplify lecture into Laws, Reactions &amp; Key Terms</option>
         </select>
       </div>
       <div class="field">
@@ -1656,15 +2061,11 @@ class PedagogoV2App {
             <input id="set-name" class="input" value="${escapeHtml(p.displayName || '')}">
           </div>
           <div class="field">
-            <label for="set-track">Degree Track</label>
-            <select id="set-track" class="select">
-              <option value="BSED_MATH" ${p.degreeTrack === 'BSED_MATH' ? 'selected' : ''}>BSEd Mathematics</option>
-              <option value="BSED_SCIENCE" ${p.degreeTrack === 'BSED_SCIENCE' ? 'selected' : ''}>BSEd Science</option>
-              <option value="BEED" ${p.degreeTrack === 'BEED' ? 'selected' : ''}>BEEd Elementary</option>
-              <option value="OTHER" ${p.degreeTrack === 'OTHER' ? 'selected' : ''}>Other</option>
-            </select>
+            <label for="set-sem">Current Semester</label>
+            <input id="set-sem" class="input" value="${escapeHtml(p.semesterLabel || 'Current Semester')}">
           </div>
         </div>
+        <div class="pill pill-green" style="width:fit-content;">Program: BSEd Major in Science</div>
         <div class="grid-3">
           <div class="field">
             <label for="set-cap">Daily Study Cap (mins)</label>
@@ -1747,7 +2148,8 @@ class PedagogoV2App {
               {
                 ...this.state.profile,
                 displayName: panel.querySelector('#set-name').value.trim(),
-                degreeTrack: panel.querySelector('#set-track').value,
+                degreeTrack: 'BSED_SCIENCE',
+                semesterLabel: panel.querySelector('#set-sem')?.value?.trim() || 'Current Semester',
                 dailyStudyCapMins: Number(panel.querySelector('#set-cap').value || 120),
                 quietHoursStart: panel.querySelector('#set-qstart').value || '22:00',
                 quietHoursEnd: panel.querySelector('#set-qend').value || '07:00',
