@@ -23,6 +23,8 @@
  */
 
 import { showToast } from './toast.js';
+import { showCalmConfirm } from './calm-dialog.js';
+import { LESSON_PLAN_CORE_PPST } from './data/ppst-strands.js';
 
 export class LessonPlanBuilder {
   static STORAGE_KEY = 'pedagogo_lp_plans';
@@ -93,22 +95,7 @@ export class LessonPlanBuilder {
     assignment: { icon: '🏠', label: 'Assignment / Enrichment', hint: 'A home task that extends the learning' }
   };
 
-  static PPST_STRANDS = [
-    { value: '1.5', label: 'PPST 1.5 — Critical & creative thinking (HOTS)' },
-    { value: '2.2', label: 'PPST 2.2 — Fair learning environment' },
-    { value: '2.3', label: 'PPST 2.3 — Management of classroom structure & activities' },
-    { value: '2.6', label: 'PPST 2.6 — Management of learner behavior' },
-    { value: '3.1', label: 'PPST 3.1 — Learner gender, needs, strengths & interests' },
-    { value: '3.2', label: 'PPST 3.2 — Linguistic, cultural & socio-economic backgrounds' },
-    { value: '3.4', label: 'PPST 3.4 — Learner participation' },
-    { value: '3.5', label: 'PPST 3.5 — Higher-order thinking skills' },
-    { value: '4.1', label: 'PPST 4.1 — Planning & management of teaching-learning process' },
-    { value: '4.2', label: 'PPST 4.2 — Learning outcomes aligned with competencies' },
-    { value: '4.5', label: 'PPST 4.5 — Teaching-learning resources & IMs' },
-    { value: '5.1', label: 'PPST 5.1 — Diagnostic, formative & summative assessment strategies' },
-    { value: '5.2', label: 'PPST 5.2 — Monitoring & evaluating learner progress' },
-    { value: '5.4', label: 'PPST 5.4 — Learner feedback' }
-  ];
+  static PPST_STRANDS = LESSON_PLAN_CORE_PPST;
 
   static FRAMEWORK_META = {
     DLP: { icon: '📜', label: 'DLP — Detailed Lesson Plan' },
@@ -600,11 +587,23 @@ export class LessonPlanBuilder {
       case 'save-plan': this.savePlanToLibrary(); break;
       case 'open-plan': this.openPlan(data.id); break;
       case 'duplicate-plan': this.duplicatePlan(data.id); break;
-      case 'delete-plan':
-        this.store.plans = this.store.plans.filter(p => p.id !== data.id);
-        if (this.activePlanId === data.id) this.activePlanId = null;
-        this.saveStore(); this.render();
+      case 'delete-plan': {
+        const target = this.store.plans.find(p => p.id === data.id);
+        showCalmConfirm({
+          title: 'Delete Lesson Plan?',
+          message: `Remove "${target?.title || 'this lesson plan'}" from your library?`,
+          confirmText: 'Delete Plan',
+          cancelText: 'Keep Plan',
+          tone: 'danger'
+        }).then((ok) => {
+          if (!ok) return;
+          this.store.plans = this.store.plans.filter(p => p.id !== data.id);
+          if (this.activePlanId === data.id) this.activePlanId = null;
+          this.saveStore(); this.render();
+          showToast('Lesson plan removed.', 'info');
+        });
         break;
+      }
       case 'print-plan': this.printPlan(); break;
       case 'export-word': this.exportWord(); break;
     }

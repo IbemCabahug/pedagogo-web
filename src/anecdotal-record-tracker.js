@@ -36,7 +36,7 @@ export class AnecdotalRecordTracker {
   static PPST_DOMAINS = [
     'Domain 2: Learning Environment (Strand 2.6 Positive Discipline)',
     'Domain 3: Diversity of Learners (Strand 3.1 Needs & Strengths)',
-    'Domain 3: Diversity of Learners (Strand 3.4 Giftedness & Talents)',
+    'Domain 3: Diversity of Learners (Strand 3.3 Learners with Disabilities, Giftedness & Talents)',
     'Domain 1: Content Knowledge and Pedagogy (HOTS & Engagement)',
     'Domain 6: Community Linkages & Parent Engagement'
   ];

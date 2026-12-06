@@ -3,6 +3,8 @@
  * Interactive 7-Day Curriculum & Observation Matrix
  */
 
+import { escapeHtml } from './utils/sanitize.js';
+
 export class TimetableView {
   constructor(scheduleData) {
     this.scheduleData = scheduleData;
@@ -88,10 +90,10 @@ export class TimetableView {
         const endTime = `${String(slot.endHour).padStart(2, '0')}:${String(slot.endMinute).padStart(2, '0')}`;
 
         tile.innerHTML = `
-          <span class="badge-category badge-${subject.category}">${this.formatCategoryName(subject.category)}</span>
-          <div class="tile-code">${subject.code}</div>
-          <div class="tile-time">⏰ ${startTime} – ${endTime}</div>
-          <div class="tile-room">📍 ${slot.room || 'TBA'}</div>
+          <span class="badge-category badge-${escapeHtml(subject.category)}">${escapeHtml(this.formatCategoryName(subject.category))}</span>
+          <div class="tile-code">${escapeHtml(subject.code)}</div>
+          <div class="tile-time">${escapeHtml(startTime)} – ${escapeHtml(endTime)}</div>
+          <div class="tile-room">${escapeHtml(slot.room || 'TBA')}</div>
         `;
         dayCol.appendChild(tile);
       });

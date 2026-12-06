@@ -108,8 +108,6 @@ export class ClassManager {
         middleInitial: st.middleInitial,
         gender: st.gender,
         lrn: st.lrn,
-        biometricId: '', // Optional ZKTeco fingerprint ID
-        rfidTag: '',     // Optional RFID badge serial
         pedagogicalNotes: st.notes,
         contactNumber: '',
         createdAt: new Date().toISOString()
@@ -305,8 +303,6 @@ export class ClassManager {
       middleInitial: studentData.middleInitial?.trim() || '',
       gender: studentData.gender || 'Male',
       lrn: studentData.lrn?.trim() || '',
-      biometricId: studentData.biometricId?.trim() || '',
-      rfidTag: studentData.rfidTag?.trim() || '',
       pedagogicalNotes: studentData.pedagogicalNotes?.trim() || '',
       contactNumber: studentData.contactNumber?.trim() || '',
       createdAt: new Date().toISOString()

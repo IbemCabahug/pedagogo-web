@@ -71,13 +71,13 @@ export function shouldShowHandheldNotice(device, dismissedThisSession) {
   return device !== 'desktop' && dismissedThisSession !== true;
 }
 
-/** Calm microcopy — Taglish-friendly helper tone (audit §11 language guidance). */
+/** Calm microcopy — directs mobile visitors to The Nest Study Hub (replaces retired Pedagogo mobile app). */
 export const DEVICE_NOTICE_COPY = {
-  title: 'You\'re on a phone or tablet',
-  body: 'Pedagogo Desk is designed for PC. For the best experience on this device, use the Pedagogo mobile app.',
-  ctaDownload: 'Download the Pedagogo app',
-  comingSoon: 'The mobile app is coming soon — this Desk works best on PC for now.',
-  dismiss: 'Got it'
+  title: 'On your phone? Open The Nest',
+  body: 'Pedagogo Desk on the web is designed for laptop reading and reviewer creation. On Android, your synced Study Hub lives right inside The Nest.',
+  ctaDownload: 'Open The Nest',
+  comingSoon: 'Pair your laptop from The Nest Study Hub to sync reviewers, formulas, and schedules.',
+  dismiss: 'Stay on web'
 };
 
 function readSessionFlag(win) {

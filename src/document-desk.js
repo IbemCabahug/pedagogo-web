@@ -14,6 +14,7 @@ import { bumpSessionStats, parseSessionStats, sessionWord, SESSION_STATS_KEY } f
 import { upsertReadingHistory, READING_HISTORY_KEY } from './reading-history.js';
 import { estimateRemainingBytes, slimEntry } from './storage-guard.js';
 import { checkTermAnswer } from './term-quiz.js';
+import { escapeHtml, safeMarkdownToHtml, sanitizeHtmlFragment } from './utils/sanitize.js';
 
 export class DocumentDesk {
   static SESSIONS_KEY = 'pedagogo_reading_sessions';
@@ -41,7 +42,6 @@ export class DocumentDesk {
 
     this.container = document.getElementById('view-reading-desk');
     if (this.container) {
-      this.claimInviteKey();
       this.render();
       // Sprint B risk fix: a restored backup archive adds desk sessions (resume
       // strip appears), and a fresh export flips the desk chip to "Backed up".
@@ -55,48 +55,9 @@ export class DocumentDesk {
     }
   }
 
-  // Sprint A.5 — magic invite link: pedagogo.html?key=AIza... (or #key=...)
-  // Claims once into localStorage, strips the param so the key never lingers
-  // in history/screenshots, then re-renders so the badge flips to Ready.
+  // Client-side invite/API key claiming removed in V2 (DEC-18: zero client AI keys).
   claimInviteKey() {
-    try {
-      const url = new URL(window.location.href);
-      let k = (url.searchParams.get('key') || '').trim();
-      if (!k && window.location.hash) {
-        const m = window.location.hash.match(/key=([^&]+)/);
-        if (m) k = decodeURIComponent(m[1]).trim();
-      }
-      const forcedBasic = url.searchParams.get('basic') === '1';
-      if (forcedBasic) { try { sessionStorage.setItem('pedagogo_force_basic', '1'); } catch (e) {} }
-      if (!k || k.length < 10) return false;
-      // Provider-pack format: "stepfun:BASE|MODEL|KEY" or plain Gemini key.
-      if (k.startsWith('stepfun:')) {
-        const parts = k.slice('stepfun:'.length).split('|');
-        if (parts.length === 3) {
-          DocumentSummarizer.setProvider('openai_compat');
-          DocumentSummarizer.setOpenAIBaseUrl(parts[0] || 'https://api.stepfun.com/v1');
-          DocumentSummarizer.setOpenAIModel(parts[1] || 'step-3.7-flash');
-          DocumentSummarizer.setOpenAIKey(parts[2]);
-        }
-      } else if (k.startsWith('openai_compat:')) {
-        const parts = k.slice('openai_compat:'.length).split('|');
-        if (parts.length === 3) {
-          DocumentSummarizer.setProvider('openai_compat');
-          DocumentSummarizer.setOpenAIBaseUrl(parts[0]);
-          DocumentSummarizer.setOpenAIModel(parts[1]);
-          DocumentSummarizer.setOpenAIKey(parts[2]);
-        }
-      } else {
-        DocumentSummarizer.setProvider('gemini');
-        try { localStorage.setItem(DocumentSummarizer.STORAGE_KEY, k); } catch (e) {}
-      }
-      try { ReadingTelemetry.log('invite_key_claimed'); } catch (e) {}
-      url.searchParams.delete('key');
-      url.searchParams.delete('basic');
-      window.history.replaceState({}, document.title, url.pathname + url.search + url.hash.replace(/key=[^&]+&?/, ''));
-      try { showToast('AI is ready — just drop a file to start.', 'success'); } catch (e) {}
-      return true;
-    } catch (e) { return false; }
+    return false;
   }
 
   // ============================================================
@@ -114,12 +75,12 @@ export class DocumentDesk {
   }
 
   loadSyncRecord() {
-    try { return JSON.parse(localStorage.getItem(this.SYNC_KEY) || 'null'); } catch (e) { return null; }
+    try { return JSON.parse(localStorage.getItem(DocumentDesk.SYNC_KEY) || 'null'); } catch (e) { return null; }
   }
 
   loadDeskSessions(asMap = false) {
     try {
-      const parsed = JSON.parse(localStorage.getItem(this.SESSIONS_KEY) || '{}');
+      const parsed = JSON.parse(localStorage.getItem(DocumentDesk.SESSIONS_KEY) || '{}');
       if (asMap) return parsed;
       if (!parsed || typeof parsed !== 'object') return [];
       return Object.values(parsed).sort((a, b) => new Date(b.savedAt) - new Date(a.savedAt));
@@ -192,14 +153,14 @@ export class DocumentDesk {
       } catch (e) { /* budget estimate is best-effort */ }
 
       try {
-        localStorage.setItem(this.SESSIONS_KEY, JSON.stringify(sessions));
+        localStorage.setItem(DocumentDesk.SESSIONS_KEY, JSON.stringify(sessions));
       } catch (quotaErr) {
         // Quota exceeded (huge doc): slim this session's text and retry once
         try {
           const { slimmed } = slimEntry(entry);
           const trimmed = {};
           trimmed[entry.id] = slimmed;
-          localStorage.setItem(this.SESSIONS_KEY, JSON.stringify(trimmed));
+          localStorage.setItem(DocumentDesk.SESSIONS_KEY, JSON.stringify(trimmed));
         } catch (e2) { /* already rendered on screen — persistence is best-effort */ }
       }
 
@@ -243,7 +204,7 @@ export class DocumentDesk {
     try {
       const sessions = this.loadDeskSessions(true) || {};
       delete sessions[id];
-      localStorage.setItem(this.SESSIONS_KEY, JSON.stringify(sessions));
+      localStorage.setItem(DocumentDesk.SESSIONS_KEY, JSON.stringify(sessions));
     } catch (e) {}
     if (!this.currentDoc) this.render();
   }
@@ -886,15 +847,18 @@ export class DocumentDesk {
     html = html.replace(/### (5\. 🎯 Licensure[\s\S]*?)$/, (m, c) => {
       return `
         <details class="pedagogical-card card-retrieval card-collapsible" open>
-          <summary class="card-summary-header card-header-retrieval">5. 🎯 Licensure (LET) Retrieval Practice</summary>
-            <button class="btn-primary btn-save-questions-to-reviewer" id="btn-save-questions-to-reviewer" title="Save MCQs + term drills to your LET reviewer deck (spaced 1d / 3d / 7d)">
-              <span>➕ Save to LET Reviewer</span>
-            <span class="retrieval-save-hint">Save drills to LET Reviewer below</span>
-            <button class="btn-primary btn-save-questions-to-reviewer" id="btn-save-questions-to-reviewer" title="Save MCQs + term drills to your LET reviewer deck (spaced 1d / 3d / 7d)">
-              <span>Save to LET Reviewer</span>
-            </button>
+          <summary class="card-summary-header card-header-retrieval">
+            <span>5. Retrieval Practice</span>
+            <span class="retrieval-save-hint">Save drills below</span>
           </summary>
-          <div class="card-body-content retrieval-body">${this.renderInteractiveQuiz(c)}</div>
+          <div class="card-body-content retrieval-body">
+            <div class="retrieval-toolbar">
+              <button type="button" class="btn-primary btn-save-questions-to-reviewer" id="btn-save-questions-to-reviewer" title="Save drills to your study deck">
+                <span>Save to Study Deck</span>
+              </button>
+            </div>
+            ${this.renderInteractiveQuiz(c)}
+          </div>
           <p class="verify-counter-line" id="cite-verify-counter" aria-live="polite">No claim verified yet - tap a [Page X] badge to check one.</p>
         </details>
       `;
@@ -904,33 +868,7 @@ export class DocumentDesk {
   }
 
   simpleMarkdown(text) {
-    if (!text) return '';
-    return text
-      .replace(/^#### (.+)$/gm, '<h4>$1</h4>')
-      .replace(/^### (.+)$/gm, '<h3>$1</h3>')
-      .replace(/^## (.+)$/gm, '<h3>$1</h3>')
-      .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-      .replace(/\*(.*?)\*/g, '<em>$1</em>')
-      .replace(/\[((?:Page|Slide|Section|Unit)\s+(\d+)(?::\s*([^\]]+))?|Primary Text Extraction)\]/gi, (match, fullText, num, detail) => {
-        if (!num) {
-          return '<span class="citation-pill citation-primary-badge" title="Grounded verbatim from document text">📌 Primary Source</span>';
-        }
-        const unitType = (fullText.match(/^(?:Page|Slide|Section|Unit)/i) || ['Page'])[0];
-        const capitalizedType = unitType.charAt(0).toUpperCase() + unitType.slice(1).toLowerCase();
-        const cleanDetail = detail ? detail.trim() : '';
-        const labelText = `${capitalizedType} ${num}${cleanDetail ? ': ' + cleanDetail : ''}`;
-        const escapedLabel = this.escapeHtml(labelText);
-        const escapedDetail = this.escapeHtml(cleanDetail);
-
-        return `<button type="button" class="citation-pill citation-jump-btn" data-target-unit="${num}" data-unit-type="${capitalizedType}" data-detail="${escapedDetail}" title="Jump to ${capitalizedType} ${num} in source transcript">
-          <span class="citation-pin">📌</span>
-          <span class="citation-text">${escapedLabel}</span>
-          <span class="citation-jump-arrow" aria-hidden="true">↗</span>
-        </button>`;
-      })
-      .replace(/^- (.*$)/gim, '<li>$1</li>')
-      .replace(/(<li>.*<\/li>)/s, '<ul>$1</ul>')
-      .replace(/\n\n/g, '<br><br>');
+    return safeMarkdownToHtml(text);
   }
 
   renderInteractiveQuiz(rawQuizText) {
@@ -2126,12 +2064,7 @@ export class DocumentDesk {
   }
 
   sanitizeDocxHtml(html) {
-    try {
-      const tpl = document.createElement('template');
-      tpl.innerHTML = String(html || '');
-      tpl.content.querySelectorAll('script, style, iframe, object, embed, form, link, meta').forEach(n => n.remove());
-      return tpl.innerHTML;
-    } catch (e) { return ''; }
+    return sanitizeHtmlFragment(html);
   }
 
   renderOriginalSlides(doc) {

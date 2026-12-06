@@ -20,6 +20,7 @@ import { buildTodayDeskStrip } from './desk-state.js';
 import { showToast } from './toast.js';
 import { showCalmConfirm } from './calm-dialog.js';
 import { initDeviceNotice } from './device-notice.js';
+import { escapeHtml } from './utils/sanitize.js';
 
 class PedagogoDeskApp {
   constructor() {
@@ -116,7 +117,6 @@ class PedagogoDeskApp {
     if (this.taskStudio) {
       this.taskStudio.tasks = this.taskStudio.loadTasks();
       this.renderTasksList();
-      this.updateTodayTaskWidget();
     }
 
     // 3. Reload Classrooms & Student Rosters
@@ -516,16 +516,16 @@ class PedagogoDeskApp {
     hero.innerHTML = `
       <div>
         <div class="hero-header">
-          <span class="badge-category badge-${subject.category}">${this.formatCategoryName(subject.category)}</span>
-          <span style="font-weight: 700; font-size: 13px;">⏰ -${subject.prepOffsetMinutes || 30}m prep buffer</span>
+          <span class="badge-category badge-${escapeHtml(subject.category)}">${escapeHtml(this.formatCategoryName(subject.category))}</span>
+          <span style="font-weight: 700; font-size: 13px;">-${Number(subject.prepOffsetMinutes || 30)}m prep buffer</span>
         </div>
-        <div class="hero-code">${subject.code}</div>
-        <div class="hero-title">${subject.title}</div>
+        <div class="hero-code">${escapeHtml(subject.code)}</div>
+        <div class="hero-title">${escapeHtml(subject.title)}</div>
       </div>
 
       <div class="hero-details">
-        <span>⏰ ${startTime} – ${endTime}</span>
-        <span>📍 ${nextSlot.room || 'TBA'}</span>
+        <span>${escapeHtml(startTime)} – ${escapeHtml(endTime)}</span>
+        <span>${escapeHtml(nextSlot.room || 'TBA')}</span>
       </div>
 
       <div>
@@ -533,12 +533,19 @@ class PedagogoDeskApp {
           Pre-Class Confidence Checklist:
         </div>
         <div class="preflight-chips">
-          <span class="preflight-chip" onclick="this.classList.toggle('checked')">Lesson Plan</span>
-          <span class="preflight-chip" onclick="this.classList.toggle('checked')">Visual Aids / IMs</span>
-          <span class="preflight-chip" onclick="this.classList.toggle('checked')">Markers & Chalk</span>
+          <button type="button" class="preflight-chip" aria-pressed="false">Notes / Reviewer</button>
+          <button type="button" class="preflight-chip" aria-pressed="false">Materials</button>
+          <button type="button" class="preflight-chip" aria-pressed="false">Calculator / Pen</button>
         </div>
       </div>
     `;
+    hero.querySelectorAll('.preflight-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const next = !chip.classList.contains('checked');
+        chip.classList.toggle('checked', next);
+        chip.setAttribute('aria-pressed', String(next));
+      });
+    });
   }
 
   renderDeskMomentumStrip() {
@@ -619,9 +626,9 @@ class PedagogoDeskApp {
       row.className = 'class-item-row';
       row.innerHTML = `
         <div class="class-meta">
-          <span class="badge-category badge-${subject.category}" style="margin-bottom: 4px;">${this.formatCategoryName(subject.category)}</span>
-          <h4>${subject.code} — ${subject.title}</h4>
-          <p>📍 ${slot.room || 'TBA'}</p>
+          <span class="badge-category badge-${escapeHtml(subject.category)}" style="margin-bottom: 4px;">${escapeHtml(this.formatCategoryName(subject.category))}</span>
+          <h4>${escapeHtml(subject.code)} — ${escapeHtml(subject.title)}</h4>
+          <p>${escapeHtml(slot.room || 'TBA')}</p>
         </div>
         <div class="class-time-block">
           <div class="time-main">${startTime}</div>
@@ -751,8 +758,6 @@ class PedagogoDeskApp {
           middleInitial: document.getElementById('input-student-mi').value,
           gender: document.getElementById('input-student-gender').value,
           lrn: document.getElementById('input-student-lrn').value,
-          biometricId: document.getElementById('input-student-biometric').value,
-          rfidTag: document.getElementById('input-student-rfid').value,
           pedagogicalNotes: document.getElementById('input-student-notes').value
         };
 
@@ -1066,8 +1071,6 @@ FEMALE
     document.getElementById('input-student-mi').value = studentToEdit ? (studentToEdit.middleInitial || '') : '';
     document.getElementById('input-student-gender').value = studentToEdit ? studentToEdit.gender : 'Male';
     document.getElementById('input-student-lrn').value = studentToEdit ? (studentToEdit.lrn || '') : '';
-    document.getElementById('input-student-biometric').value = studentToEdit ? (studentToEdit.biometricId || '') : '';
-    document.getElementById('input-student-rfid').value = studentToEdit ? (studentToEdit.rfidTag || '') : '';
     document.getElementById('input-student-notes').value = studentToEdit ? (studentToEdit.pedagogicalNotes || '') : '';
 
     if (titleEl) {
@@ -1143,11 +1146,14 @@ FEMALE
     });
 
     // 2. Modals setup (Task modal & Breathing modal)
-    const setupModal = (modalId, closeBtnId, cancelBtnId) => {
+    const setupModal = (modalId, closeBtnId, cancelBtnId, onClose = null) => {
       const modal = document.getElementById(modalId);
       const closeBtn = document.getElementById(closeBtnId);
       const cancelBtn = document.getElementById(cancelBtnId);
-      const close = () => { if (modal) modal.style.display = 'none'; };
+      const close = () => {
+        if (modal) modal.style.display = 'none';
+        if (typeof onClose === 'function') onClose();
+      };
       if (closeBtn) closeBtn.addEventListener('click', close);
       if (cancelBtn) cancelBtn.addEventListener('click', close);
       if (modal) {
@@ -1158,7 +1164,12 @@ FEMALE
     };
 
     setupModal('modal-task', 'btn-close-task-modal', 'btn-cancel-task-modal');
-    setupModal('modal-breathing', 'btn-close-breathing', 'btn-finish-breathing');
+    setupModal('modal-breathing', 'btn-close-breathing', 'btn-finish-breathing', () => {
+      if (this.taskStudio?.breathingInterval) {
+        clearInterval(this.taskStudio.breathingInterval);
+        this.taskStudio.breathingInterval = null;
+      }
+    });
 
     // Open Task Modal
     const btnCreateTask = document.getElementById('btn-create-task-modal');
@@ -1503,34 +1514,34 @@ FEMALE
       if (task.materials && task.materials.length > 0) {
         materialsHtml = `
           <div class="task-materials-row">
-            ${task.materials.map(m => `<span class="material-chip">✂️ ${m}</span>`).join('')}
+            ${task.materials.map(m => `<span class="material-chip">${escapeHtml(m)}</span>`).join('')}
           </div>
         `;
       }
 
       card.innerHTML = `
         <div class="task-checkbox-wrapper">
-          <button class="btn-task-check ${task.completed ? 'checked' : ''}" title="${task.completed ? 'Mark incomplete' : 'Mark complete'}">
+          <button type="button" class="btn-task-check ${task.completed ? 'checked' : ''}" title="${task.completed ? 'Mark incomplete' : 'Mark complete'}">
             ${task.completed ? '✓' : ''}
           </button>
         </div>
         <div class="task-content">
           <div class="task-meta-row">
-            <span class="badge-subj">${task.subjectCode}</span>
-            <span class="${catBadgeClass}">${catLabel}</span>
+            <span class="badge-subj">${escapeHtml(task.subjectCode)}</span>
+            <span class="${escapeHtml(catBadgeClass)}">${escapeHtml(catLabel)}</span>
           </div>
-          <h4 class="task-title">${task.title}</h4>
+          <h4 class="task-title">${escapeHtml(task.title)}</h4>
           ${materialsHtml}
-          ${task.notes ? `<p class="task-notes-text">${task.notes}</p>` : ''}
+          ${task.notes ? `<p class="task-notes-text">${escapeHtml(task.notes)}</p>` : ''}
           <div class="task-footer-row">
             <div class="task-meta-chips">
-              <span>🗓️ Due ${this.formatDueDate(task.dueDate)}</span>
-              <span>⏱️ ${task.estimatedMinutes} mins</span>
+              <span>Due ${escapeHtml(this.formatDueDate(task.dueDate))}</span>
+              <span>${Number(task.estimatedMinutes || 25)} mins</span>
             </div>
             <div class="task-actions-group">
-              <button class="btn-focus-task" title="Focus on this task in the study companion">🎯 Focus</button>
-              <button class="btn-task-action btn-edit-task" title="Edit task">✏️</button>
-              <button class="btn-task-action btn-delete-task text-danger" title="Delete task">🗑️</button>
+              <button type="button" class="btn-focus-task" title="Focus on this task">Focus</button>
+              <button type="button" class="btn-task-action btn-edit-task" title="Edit task">Edit</button>
+              <button type="button" class="btn-task-action btn-delete-task text-danger" title="Delete task">Delete</button>
             </div>
           </div>
         </div>

@@ -54,8 +54,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           'vendor-pdf': ['pdfjs-dist'],
-          'vendor-docs': ['mammoth', 'jszip'],
-          'vendor-p2p': ['peerjs', 'qrcode']
+          'vendor-docs': ['mammoth', 'jszip']
         }
       }
     }

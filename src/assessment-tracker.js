@@ -421,7 +421,7 @@ export class AssessmentTracker {
             <button class="btn-subtle" data-asm-action="mark-all-full" title="Gently record the highest possible score for everyone">🌿 Mark All Highest</button>
             <button class="btn-secondary" data-asm-action="print-sheet" title="Print DepEd-style Class Record">🖨️ Print Class Record</button>
             <button class="btn-subtle" data-asm-action="close-sheet" title="Archive this score sheet">✅ Close Sheet</button>
-            <button class="btn-subtle text-danger" data-asm-action="delete-sheet" title="Delete this score sheet">🗑️</button>
+            <button class="btn-subtle text-danger" data-asm-action="delete-sheet" data-assessment-id="${escapeHtml(assessment.id)}" title="Delete this score sheet">🗑️</button>
           </div>
         </div>
         <div class="att-rate-bar" title="${recordedPct}% of learners recorded">

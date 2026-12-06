@@ -1,66 +1,87 @@
 /**
- * Pedagogo Desk: local-storage quota guard (plan §12) 🔒
+ * Pedagogo Desk: Storage Quota Guard (M0 Fixed — Zero NaN Bug)
  *
- * Large PDF base64 / transcript text can brush localStorage ceilings. The
- * guard keeps the SMALL things that matter for continuity — analysis
- * markdown, term misses, pushed timestamps — and drops heavy doc text
- * fields first when the origin approaches the ceiling. Pure helpers so the
- * headless loop (scratch/verify_continuity.mjs) can pin the drop-order
- * contract and the "never crash the desk" fallback.
+ * Fixes PW-BUG-07: navigator.storage.estimate() returns a Promise, NOT a number.
+ * Provides both a synchronous localStorage census helper and an async origin
+ * quota estimator for IndexedDB storage.
  */
 
-/** When remaining headroom falls under this, pre-emptively slim a session. */
 export const QUOTA_SAFE_HEADROOM_BYTES = 400 * 1024;
-/** Best-effort ceiling for localStorage-backed APIs (Chrome ≈ 5 MB / origin). */
 export const CEILING_BYTES = 5_000_000;
-/** Dropped in this order: heaviest render/text blobs before small meta. */
 export const SLIM_PRIORITY = ['formattedHtml', 'rawText', 'units', 'base64Data', 'originalObjectUrl'];
 
-/** Best-effort bytes currently used by localStorage keys. */
+/** Best-effort bytes currently used by localStorage keys (synchronous). */
 export function localStorageUsageBytes() {
   try {
     if (typeof localStorage === 'undefined') return null;
     let total = 0;
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
+      if (k === null) continue;
       total += (k.length + (localStorage.getItem(k) || '').length) * 2;
     }
     return total;
-  } catch (e) { return null; }
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Estimated remaining origin budget, in bytes. Uses navigator.storage.estimate()
- * when the browser offers it (Chrome), else the localStorage census. Returns
- * null when nothing is measurable — callers then skip pre-emptive slimming.
+ * Synchronous remaining localStorage headroom estimate (in bytes).
+ * Never calls Number(Promise); returns null when localStorage is unavailable.
  */
 export function estimateRemainingBytes() {
   try {
-    let usage = null;
-    if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.estimate === 'function') {
-      usage = Number(navigator.storage.estimate());
-    }
     const local = localStorageUsageBytes();
-    if (usage === null && (local === null || local === 0)) return null; // nothing measurable
-    usage = Number.isFinite(usage) ? Math.max(usage, local || 0) : (local || 0);
-    return Math.max(0, CEILING_BYTES - usage);
-  } catch (e) { return null; }
+    if (local === null || !Number.isFinite(local)) return null;
+    return Math.max(0, CEILING_BYTES - local);
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Pure: returns a copy of a session entry with the heaviest doc fields deleted
- * (SLIM_PRIORITY order). The small analysis/meta always survive. Non-JSON-safe
- * values are ignored defensively.
+ * Async origin storage quota estimate for IndexedDB & Cache API using StorageManager.
+ * Returns { usage, quota, remaining } in bytes, or null when unsupported.
+ */
+export async function estimateOriginStorage() {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.estimate === 'function') {
+      const est = await navigator.storage.estimate();
+      const usage = Number.isFinite(est?.usage) ? est.usage : 0;
+      const quota = Number.isFinite(est?.quota) ? est.quota : 0;
+      if (quota > 0) {
+        return { usage, quota, remaining: Math.max(0, quota - usage) };
+      }
+    }
+  } catch {
+    // Fall through to localStorage fallback.
+  }
+  const local = localStorageUsageBytes();
+  if (local === null) return null;
+  return { usage: local, quota: CEILING_BYTES, remaining: Math.max(0, CEILING_BYTES - local) };
+}
+
+/**
+ * Pure: returns a copy of a session entry with heaviest doc fields deleted
+ * in SLIM_PRIORITY order while preserving compact reviewer & metadata fields.
  */
 export function slimEntry(entry) {
   let slimmed = entry;
   const dropped = [];
-  try { slimmed = JSON.parse(JSON.stringify(entry)); } catch (e) { /* leave original */ }
+  try {
+    slimmed = JSON.parse(JSON.stringify(entry));
+  } catch {
+    /* leave original */
+  }
   if (slimmed && typeof slimmed === 'object') {
     const doc = slimmed.doc;
     if (doc && typeof doc === 'object') {
       for (const key of SLIM_PRIORITY) {
-        if (key in doc) { delete doc[key]; dropped.push('doc.' + key); }
+        if (key in doc) {
+          delete doc[key];
+          dropped.push('doc.' + key);
+        }
       }
     }
   }

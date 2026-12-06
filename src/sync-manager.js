@@ -4,10 +4,7 @@
  * 2. Unified Offline Data Backup & Restore Hub (100% Local Archive Preservation)
  */
 import QRCode from 'qrcode';
-import Peer from 'peerjs';
 import { showToast } from './toast.js';
-
-const PeerClass = Peer?.Peer || Peer;
 
 export class SyncManager {
   constructor(onDataReceived) {
@@ -19,7 +16,7 @@ export class SyncManager {
     this.undoPersisted = false; // true when a durable snapshot survived in localStorage
 
     this.initElements();
-    this.initPeer();
+    this.initNestPairingPlaceholder();
     this.initFileDrop();
     this.renderBackupStats();
 
@@ -63,89 +60,14 @@ export class SyncManager {
     }
   }
 
-  initPeer() {
-    if (this.qrSpinner) this.qrSpinner.style.display = 'flex';
-    if (this.sessionCodeDisplay) this.sessionCodeDisplay.textContent = 'Connecting...';
-
-    try {
-      // Connect to free, public WebRTC signaling broker (zero server costs)
-      this.peer = new PeerClass(this.sessionId, {
-        debug: 1,
-        config: {
-          iceServers: [
-            { urls: 'stun:stun.l.google.com:19302' },
-            { urls: 'stun:global.stun.twilio.com:3478' }
-          ]
-        }
-      });
-
-      this.peer.on('open', (id) => {
-        this.sessionId = id;
-        if (this.sessionCodeDisplay) this.sessionCodeDisplay.textContent = id;
-        this.renderQrCode(id);
-      });
-
-      this.peer.on('connection', (conn) => {
-        this.activeConn = conn;
-        this.updateStatus('📱 Phone Connected!', '#10B981');
-
-        conn.on('data', (payload) => {
-          this.handleIncomingPayload(payload);
-          conn.send({ status: 'OK', receivedAt: new Date().toISOString() });
-        });
-
-        conn.on('close', () => {
-          this.updateStatus('Local Storage Active', '#10B981');
-        });
-      });
-
-      this.peer.on('error', (err) => {
-        console.warn('WebRTC signaling note:', err);
-        this.renderOfflineQrCode();
-      });
-    } catch (e) {
-      console.error('Peer init fallback:', e);
-      this.renderOfflineQrCode();
-    }
-  }
-
-  renderQrCode(sessionId) {
-    if (!this.qrCanvas || typeof this.qrCanvas.getContext !== 'function') return;
+  initNestPairingPlaceholder() {
     if (this.qrSpinner) this.qrSpinner.style.display = 'none';
-
-    // Pairing URI format that the Pedagogo Android app scans
-    const pairingUri = `pedagogo://sync?session=${encodeURIComponent(sessionId)}&ts=${Date.now()}`;
-
-    QRCode.toCanvas(this.qrCanvas, pairingUri, {
-      width: 200,
-      margin: 1,
-      color: {
-        dark: '#242B25',
-        light: '#FFFFFF'
-      }
-    }, (error) => {
-      if (error) console.error('QR Render Error:', error);
-    });
-  }
-
-  renderOfflineQrCode() {
-    if (!this.qrCanvas || typeof this.qrCanvas.getContext !== 'function') return;
-    if (this.qrSpinner) this.qrSpinner.style.display = 'none';
-    if (this.sessionCodeDisplay) this.sessionCodeDisplay.textContent = 'OFFLINE-READY';
-
-    QRCode.toCanvas(this.qrCanvas, 'pedagogo://sync?offline=true', {
-      width: 200,
-      margin: 1,
-      color: { dark: '#3B6347', light: '#FFFFFF' }
-    });
+    if (this.sessionCodeDisplay) this.sessionCodeDisplay.textContent = 'PAIR VIA THE NEST';
+    this.updateStatus('Offline Backup Ready (PeerJS retired)', '#15803D');
   }
 
   refreshSession() {
-    if (this.peer) {
-      this.peer.destroy();
-    }
-    this.sessionId = this.generateSessionId();
-    this.initPeer();
+    this.initNestPairingPlaceholder();
   }
 
   // =========================================================

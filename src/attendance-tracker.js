@@ -468,7 +468,7 @@ export class AttendanceTracker {
             <button class="btn-subtle" data-att-action="mark-all-present" title="Gently return everyone to Present">🌿 Mark All Present</button>
             <button class="btn-secondary" data-att-action="print-session" title="Print DepEd SF2-style attendance report">🖨️ Print SF2 Sheet</button>
             <button class="btn-subtle" data-att-action="close-session" title="Archive this roll call">✅ Close Session</button>
-            <button class="btn-subtle text-danger" data-att-action="delete-session" title="Delete this roll call">🗑️</button>
+            <button class="btn-subtle text-danger" data-att-action="delete-session" data-session-id="${escapeHtml(session.id)}" title="Delete this roll call">🗑️</button>
           </div>
         </div>
         <div class="att-rate-bar" title="${rate}% attended (Present + Tardy)">
