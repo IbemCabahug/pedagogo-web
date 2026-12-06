@@ -5,9 +5,6 @@
  * and 100% deterministic offline study engines.
  */
 
-import '../styles/nest-tokens.css';
-import '../styles/nest-desk.css';
-
 import { escapeHtml } from '../utils/sanitize.js';
 import { initDeviceNotice } from '../device-notice.js';
 import { DocumentParser } from '../document-parser.js';
@@ -15,6 +12,7 @@ import { DocumentSummarizer } from '../document-summarizer.js';
 import { PedagogoIdbStore, SUBJECT_COLOR_PALETTE, createId } from './idb-store.js';
 import { encryptBackupPayload, decryptBackupPayload } from './crypto-backup.js';
 import { PedagogoCloudSync } from './cloud-sync.js';
+import { wipeBrowserData } from './gate-policy.js';
 import { CalmFocusController } from './focus-audio.js';
 import {
   buildDailyFocusPlan,
@@ -52,17 +50,41 @@ const NAV_ITEMS = [
 ];
 
 class PedagogoV2App {
-  constructor() {
-    this.store = new PedagogoIdbStore();
+  constructor({ store = null, sync = null, initialMode = 'online', skipInitialSync = false, onRelock = null } = {}) {
+    this.store = store || new PedagogoIdbStore();
     this.focusCtrl = new CalmFocusController();
-    this.sync = new PedagogoCloudSync({
-      store: this.store,
-      onStateChange: (info) => {
-        this.syncStatus = info;
-        this.updateSyncBadge();
-      },
-    });
-    this.syncStatus = { status: 'local', message: 'Local study desk', paired: false };
+    this.initialMode = initialMode;
+    this.skipInitialSync = Boolean(skipInitialSync);
+    this.onRelock = onRelock;
+    this._relocking = false;
+
+    const handleStateChange = (info) => {
+      this.syncStatus = info;
+      this.updateSyncBadge();
+    };
+    const handleRevoked = async () => {
+      await wipeBrowserData(this.store);
+      this.relock('revoked');
+    };
+
+    if (sync) {
+      this.sync = sync;
+      this.sync.onStateChange = handleStateChange;
+      this.sync.onRevoked = handleRevoked;
+    } else {
+      this.sync = new PedagogoCloudSync({
+        store: this.store,
+        onStateChange: handleStateChange,
+        onRevoked: handleRevoked,
+      });
+    }
+
+    this.syncStatus =
+      initialMode === 'offline'
+        ? { status: 'offline', message: 'Offline · ready to study', paired: true }
+        : this.sync.accessToken
+          ? { status: 'synced', message: 'Connected to The Nest', paired: true }
+          : { status: 'local', message: 'Connecting to The Nest...', paired: false };
 
     this.state = null;
     this.activeView = 'today';
@@ -101,14 +123,17 @@ class PedagogoV2App {
       this.openOnboardingModal();
     }
 
-    // Attempt silent same-origin first-party HttpOnly cookie session restore
-    void this.sync.syncNow().then(async (res) => {
-      if (res?.ok) {
-        this.state = await this.store.loadAll();
-        this.applyTheme(this.state.profile.themeMode || 'light');
-        this.render();
-      }
-    });
+    // Skip immediate startup sync if we just synced during pairWithCode() or entered in offline grace
+    // (entry.js handles background offline re-verification via single-flight refresh).
+    if (!this.skipInitialSync && this.initialMode !== 'offline') {
+      void this.sync.syncNow().then(async (res) => {
+        if (res?.ok) {
+          this.state = await this.store.loadAll();
+          this.applyTheme(this.state.profile.themeMode || 'light');
+          this.render();
+        }
+      });
+    }
   }
 
   registerServiceWorker() {
@@ -117,11 +142,28 @@ class PedagogoV2App {
     }
   }
 
+  relock(reason = 'locked') {
+    if (this._relocking) return;
+    this._relocking = true;
+    if (typeof this.onRelock === 'function') {
+      this.onRelock(reason);
+      return;
+    }
+    if (typeof window !== 'undefined' && window.location) {
+      window.location.reload();
+    }
+  }
+
   applyTheme(mode) {
     const dark = mode === 'dark';
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) metaTheme.setAttribute('content', dark ? '#171321' : '#15803D');
+    try {
+      localStorage.setItem('pedagogo_theme', dark ? 'dark' : 'light');
+    } catch {
+      // Ignore storage restriction
+    }
   }
 
   toast(message) {
@@ -2029,21 +2071,35 @@ class PedagogoV2App {
 
   openSettingsModal() {
     const p = this.state.profile;
-    const paired = this.syncStatus.paired;
+    const paired = Boolean(this.syncStatus.paired || this.state.syncMeta?.pairedAt);
+    const pairLabel = this.state.syncMeta?.pairedLabel || 'Laptop';
     this.openModal(
       `
       <h2>Sync, Encrypted Backup &amp; Settings</h2>
 
       <section class="stack" style="padding:12px;border:1px solid var(--nest-border);border-radius:14px;">
-        <h3>1. Connect with The Nest Phone</h3>
-        <p class="muted">Generate a 5-minute pairing code in The Nest Android app (Study Hub → Connect Laptop) to sync over same-origin HttpOnly cookies without signing out your phone.</p>
+        <h3>1. The Nest Connection &amp; Shared PC Safety</h3>
+        <p class="muted">This browser stays paired via same-origin HttpOnly cookies. On a shared or public computer, use Disconnect &amp; Wipe This Browser before leaving.</p>
         ${
           paired
-            ? `<div class="row-between">
-                <span class="pill pill-green">Paired · ${escapeHtml(this.state.syncMeta?.pairedLabel || 'Laptop')}</span>
-                <div class="row">
-                  <button type="button" class="btn btn-soft btn-sm" id="btn-set-sync">Sync Now</button>
-                  <button type="button" class="btn btn-danger btn-sm" id="btn-set-disconnect">Disconnect</button>
+            ? `<div class="stack">
+                <div class="row-between">
+                  <span class="pill pill-green">Paired · ${escapeHtml(pairLabel)}</span>
+                  <div class="row">
+                    <button type="button" class="btn btn-soft btn-sm" id="btn-set-sync">Sync Now</button>
+                    <button type="button" class="btn btn-sm" id="btn-set-disconnect">Lock &amp; Disconnect</button>
+                  </div>
+                </div>
+                <div class="row-between" style="padding-top:8px;border-top:1px solid var(--nest-border);">
+                  <span class="muted">Shared computer? Remove all cached local data on this browser.</span>
+                  <button type="button" class="btn btn-danger btn-sm" id="btn-set-wipe">Disconnect &amp; Wipe This Browser</button>
+                </div>
+                <div id="wipe-confirm-box" class="notice-warn stack" hidden>
+                  <span><strong>Confirm browser wipe:</strong> This signs out this browser and permanently erases all local study records and offline caches stored here. Your synced copy in The Nest remains safe.</span>
+                  <div class="row" style="justify-content:flex-end;">
+                    <button type="button" class="btn btn-sm" id="btn-wipe-cancel">Cancel</button>
+                    <button type="button" class="btn btn-danger btn-sm" id="btn-wipe-confirm">Confirm Wipe &amp; Lock</button>
+                  </div>
                 </div>
               </div>`
             : `<form id="form-pair" class="row">
@@ -2134,8 +2190,20 @@ class PedagogoV2App {
           panel.querySelector('#btn-set-disconnect')?.addEventListener('click', async () => {
             await this.sync.disconnect();
             this.closeModal();
-            this.toast('Laptop disconnected from The Nest.');
-            await this.reloadAndRender();
+            this.relock('locked');
+          });
+          const wipeConfirmBox = panel.querySelector('#wipe-confirm-box');
+          panel.querySelector('#btn-set-wipe')?.addEventListener('click', () => {
+            if (wipeConfirmBox) wipeConfirmBox.hidden = false;
+          });
+          panel.querySelector('#btn-wipe-cancel')?.addEventListener('click', () => {
+            if (wipeConfirmBox) wipeConfirmBox.hidden = true;
+          });
+          panel.querySelector('#btn-wipe-confirm')?.addEventListener('click', async () => {
+            await this.sync.disconnect();
+            await wipeBrowserData(this.store);
+            this.closeModal();
+            this.relock('wiped');
           });
           panel.querySelector('#form-settings-profile')?.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -2204,5 +2272,8 @@ class PedagogoV2App {
   }
 }
 
-const app = new PedagogoV2App();
-void app.boot();
+export async function bootPedagogoApp(options = {}) {
+  const app = new PedagogoV2App(options);
+  await app.boot();
+  return app;
+}

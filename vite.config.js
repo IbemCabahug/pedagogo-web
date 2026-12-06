@@ -27,7 +27,7 @@ function injectPrecacheManifest() {
       });
       const files = walk(distDir)
         .map((p) => './' + path.relative(distDir, p).split(path.sep).join('/'))
-        .filter((f) => f !== './sw.js') // never precache the SW itself
+        .filter((f) => f !== './sw.js' && f !== './robots.txt') // never precache the SW or robots.txt
         .sort();
       let sw = fs.readFileSync(swPath, 'utf8');
       if (!sw.includes('self.__PRECACHE_MANIFEST') || !sw.includes('self.__PRECACHE_BUILD')) {
@@ -46,7 +46,13 @@ export default defineConfig({
   // correct on any root-domain host (audit deploy-safety pass).
   base: './',
   server: {
-    port: 3000
+    port: 3000,
+    proxy: {
+      '/pedagogo': {
+        target: process.env.PEDAGOGO_API_TARGET || 'http://127.0.0.1:3001',
+        changeOrigin: false,
+      },
+    },
   },
   build: {
     chunkSizeWarningLimit: 1000,

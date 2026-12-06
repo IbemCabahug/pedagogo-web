@@ -1,22 +1,27 @@
 /**
  * Pedagogo Desk V2: Same-Origin Cloud Sync & Phone-Pairing Client
- * Talks exclusively to `/pedagogo/*` on the same `@journey/api` origin using
+ * Talks exclusively to `/pedagogo/*` on the same origin (or Vercel same-origin rewrite) using
  * first-party `HttpOnly; Secure; SameSite=Lax` refresh cookies + 15-min in-memory JWT.
- * Zero credentials ever stored in localStorage; graceful local-only fallback when offline/unpaired.
+ * Zero credentials ever stored in localStorage.
  */
 
+export const OFFLINE_GRACE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
 export class PedagogoCloudSync {
-  constructor({ store, onStateChange = null, fetchImpl = null, baseUrl = '' } = {}) {
+  constructor({ store, onStateChange = null, onRevoked = null, fetchImpl = null, baseUrl = '' } = {}) {
     this.store = store;
     this.onStateChange = onStateChange;
+    this.onRevoked = onRevoked;
     this.fetch = fetchImpl || (typeof fetch !== 'undefined' ? fetch.bind(globalThis) : null);
     this.baseUrl = baseUrl;
     this.accessToken = null;
     this.accessTokenExpiresAtMs = 0;
     this.status = 'local'; // 'local' | 'syncing' | 'synced' | 'offline' | 'paused'
-    this.statusMessage = 'Local study desk (pair with The Nest to sync)';
+    this.statusMessage = 'Connecting to The Nest...';
     this.lastError = null;
     this.inFlight = null;
+    this._refreshInFlight = null;
+    this._revokedNotified = false;
   }
 
   emit() {
@@ -37,6 +42,18 @@ export class PedagogoCloudSync {
     this.emit();
   }
 
+  _notifyRevoked() {
+    if (this._revokedNotified) return;
+    this._revokedNotified = true;
+    if (typeof this.onRevoked === 'function') {
+      try {
+        void this.onRevoked();
+      } catch {
+        // Ignore handler errors during teardown
+      }
+    }
+  }
+
   async _request(path, { method = 'GET', body = null, auth = true, retryRefresh = true } = {}) {
     if (!this.fetch) throw new Error('Fetch API unavailable.');
     const headers = { Accept: 'application/json' };
@@ -51,8 +68,8 @@ export class PedagogoCloudSync {
     });
 
     if (res.status === 401 && auth && retryRefresh) {
-      const refreshed = await this.refreshAccessToken();
-      if (refreshed) {
+      const refreshStatus = await this.refreshAccessTokenWithStatus();
+      if (refreshStatus === 'OK') {
         return this._request(path, { method, body, auth, retryRefresh: false });
       }
     }
@@ -67,29 +84,100 @@ export class PedagogoCloudSync {
     return data;
   }
 
-  /** Attempt silent first-party HttpOnly cookie refresh on page startup. */
-  async refreshAccessToken() {
-    if (!this.fetch) return false;
+  /**
+   * Attempt silent first-party HttpOnly cookie refresh with explicit separation between:
+   * - 'OK': verified auth (HTTP 200 with accessToken)
+   * - 'UNAUTHORIZED': revoked/expired/missing session (HTTP 401 ONLY)
+   * - 'FORBIDDEN': origin allowlist rejection (HTTP 403 — lock safely WITHOUT wiping local data)
+   * - 'OFFLINE': transient unreachable/cold-start states (network error, timeout, or 5xx)
+   *
+   * Single-flight deduplicated so concurrent reconnect/sync callers never send the same
+   * rotated refresh cookie twice and trigger RFC 9700 reuse revocation.
+   */
+  async refreshAccessTokenWithStatus({ timeoutMs = 8000 } = {}) {
+    if (this._refreshInFlight) return this._refreshInFlight;
+    const p = this._doRefreshAccessTokenWithStatus({ timeoutMs }).finally(() => {
+      if (this._refreshInFlight === p) {
+        this._refreshInFlight = null;
+      }
+    });
+    this._refreshInFlight = p;
+    return p;
+  }
+
+  async _doRefreshAccessTokenWithStatus({ timeoutMs = 8000 } = {}) {
+    if (!this.fetch) return 'OFFLINE';
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return 'OFFLINE';
+    }
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timer = null;
+    if (controller && timeoutMs > 0) {
+      timer = setTimeout(() => controller.abort(), timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    }
+
     try {
-      const data = await this._request('/pedagogo/auth/refresh', {
+      const res = await this.fetch(`${this.baseUrl}/pedagogo/auth/refresh`, {
         method: 'POST',
-        body: {},
-        auth: false,
-        retryRefresh: false,
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        credentials: 'include',
+        body: '{}',
+        signal: controller?.signal,
       });
-      if (data && data.accessToken) {
+
+      if (res.status === 401) {
+        this.accessToken = null;
+        this.accessTokenExpiresAtMs = 0;
+        return 'UNAUTHORIZED';
+      }
+
+      if (res.status === 403) {
+        this.accessToken = null;
+        this.accessTokenExpiresAtMs = 0;
+        return 'FORBIDDEN';
+      }
+
+      if (res.status >= 500 || res.status === 408 || res.status === 429) {
+        return 'OFFLINE';
+      }
+
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && data.accessToken) {
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
         this.accessToken = data.accessToken;
         this.accessTokenExpiresAtMs = data.accessTokenExpiresAt
           ? new Date(data.accessTokenExpiresAt).getTime()
-          : Date.now() + 14 * 60 * 1000;
-        return true;
+          : nowMs + 14 * 60 * 1000;
+        this._revokedNotified = false;
+
+        if (this.store) {
+          const cur = (await this.store.loadAll()).syncMeta;
+          await this.store.saveSyncMeta({
+            pairedAt: cur?.pairedAt || nowIso,
+            lastVerifiedAt: nowIso,
+            offlineGraceUntil: new Date(nowMs + OFFLINE_GRACE_TTL_MS).toISOString(),
+          });
+        }
+        return 'OK';
       }
-      return false;
+
+      return 'OFFLINE';
     } catch {
-      this.accessToken = null;
-      this.accessTokenExpiresAtMs = 0;
-      return false;
+      return 'OFFLINE';
+    } finally {
+      if (timer) clearTimeout(timer);
     }
+  }
+
+  /** Backwards-compatible boolean helper wrapping refreshAccessTokenWithStatus(). */
+  async refreshAccessToken(options = {}) {
+    return (await this.refreshAccessTokenWithStatus(options)) === 'OK';
   }
 
   /** Exchange a 5-minute pairing code generated in The Nest Android app. */
@@ -98,27 +186,33 @@ export class PedagogoCloudSync {
     if (clean.length < 6) {
       throw new Error('Enter the 6-character pairing code from The Nest Study Hub.');
     }
+    const label = String(deviceLabel || '').trim() || 'Laptop Browser';
     const data = await this._request('/pedagogo/auth/pair/exchange', {
       method: 'POST',
-      body: { code: clean, deviceLabel },
+      body: { code: clean, deviceLabel: label },
       auth: false,
       retryRefresh: false,
     });
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     this.accessToken = data.accessToken;
     this.accessTokenExpiresAtMs = data.accessTokenExpiresAt
       ? new Date(data.accessTokenExpiresAt).getTime()
-      : Date.now() + 14 * 60 * 1000;
+      : nowMs + 14 * 60 * 1000;
+    this._revokedNotified = false;
 
     await this.store.saveSyncMeta({
-      pairedAt: new Date().toISOString(),
-      pairedLabel: deviceLabel,
+      pairedAt: nowIso,
+      pairedLabel: label,
+      lastVerifiedAt: nowIso,
+      offlineGraceUntil: new Date(nowMs + OFFLINE_GRACE_TTL_MS).toISOString(),
     });
     this.setStatus('synced', 'Paired with The Nest');
     await this.syncNow();
     return data;
   }
 
-  /** Disconnect this laptop session and clear the HttpOnly refresh cookie. */
+  /** Disconnect this laptop session, revoke server refresh session, and clear local pair metadata. */
   async disconnect() {
     try {
       await this._request('/pedagogo/auth/logout', { method: 'POST', body: {}, auth: true, retryRefresh: false });
@@ -127,8 +221,13 @@ export class PedagogoCloudSync {
     }
     this.accessToken = null;
     this.accessTokenExpiresAtMs = 0;
-    await this.store.saveSyncMeta({ pairedAt: null, pairedLabel: null });
-    this.setStatus('local', 'Disconnected — local study desk active');
+    await this.store.saveSyncMeta({
+      pairedAt: null,
+      pairedLabel: null,
+      lastVerifiedAt: null,
+      offlineGraceUntil: null,
+    });
+    this.setStatus('local', 'Disconnected from The Nest');
   }
 
   /** Push queued outbox mutations and pull tiny monotonic delta changes since lastSeq. */
@@ -160,13 +259,22 @@ export class PedagogoCloudSync {
         );
         return { ok: false, unpaired: true };
       }
-      const ok = await this.refreshAccessToken();
-      if (!ok) {
+      const refreshStatus = await this.refreshAccessTokenWithStatus();
+      if (refreshStatus === 'UNAUTHORIZED') {
+        this.setStatus('paused', 'Session ended — reconnect from The Nest');
+        this._notifyRevoked();
+        return { ok: false, revoked: true };
+      }
+      if (refreshStatus === 'FORBIDDEN') {
+        this.setStatus('paused', 'Origin blocked — local notes kept safe');
+        return { ok: false, forbidden: true };
+      }
+      if (refreshStatus !== 'OK') {
         this.setStatus(
-          'local',
-          pendingCount > 0 ? `Local only · ${pendingCount} saved on laptop` : 'Local study desk',
+          'offline',
+          pendingCount > 0 ? `Offline · ${pendingCount} saved locally` : 'Offline · ready to study',
         );
-        return { ok: false, unpaired: true };
+        return { ok: false, offline: true };
       }
     }
 
@@ -204,10 +312,13 @@ export class PedagogoCloudSync {
       const pullRes = await this._request(`/pedagogo/sync/changes?since=${since}`, { method: 'GET' });
       await this.applyServerChanges(pullRes);
 
-      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
       await this.store.saveSyncMeta({
         lastSeq: Number(pullRes?.latestSeq ?? since),
         lastSyncedAt: nowIso,
+        lastVerifiedAt: nowIso,
+        offlineGraceUntil: new Date(nowMs + OFFLINE_GRACE_TTL_MS).toISOString(),
       });
 
       this.setStatus('synced', 'Synced with The Nest');
@@ -216,14 +327,26 @@ export class PedagogoCloudSync {
       const remaining = (await this.store.loadAll()).outbox.length;
       if (err?.status === 401) {
         this.accessToken = null;
+        this.accessTokenExpiresAtMs = 0;
         this.setStatus('paused', 'Session ended — reconnect from The Nest', err.message);
-      } else {
+        this._notifyRevoked();
+        return { ok: false, revoked: true, error: err?.message };
+      }
+      if (err?.status === 403) {
+        this.accessToken = null;
+        this.accessTokenExpiresAtMs = 0;
         this.setStatus(
           'paused',
-          remaining > 0 ? `Sync paused · ${remaining} saved locally` : 'Sync paused — retry',
-          err?.message || 'Network unavailable',
+          remaining > 0 ? `Sync blocked (403) · ${remaining} kept safe locally` : 'Sync blocked (403) — check origin allowlist',
+          err.message,
         );
+        return { ok: false, forbidden: true, error: err?.message };
       }
+      this.setStatus(
+        'paused',
+        remaining > 0 ? `Sync paused · ${remaining} saved locally` : 'Sync paused — retry',
+        err?.message || 'Network unavailable',
+      );
       return { ok: false, error: err?.message };
     }
   }

@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
   <meta name="theme-color" content="#15803D">
   <title>Pedagogo Desk — Private Study Workspace</title>
   <link rel="manifest" href="./manifest.webmanifest">
@@ -11,10 +12,12 @@
 </head>
 <body>
   <div id="pedagogo-v2-root">
-    <div style="padding:32px;font-family:system-ui,sans-serif;color:#1F2937;">Loading Pedagogo Desk…</div>
+    <div style="min-height:100dvh;display:grid;place-items:center;padding:32px;font-family:system-ui,sans-serif;color:#1F2937;">
+      <span>Loading Pedagogo Desk...</span>
+    </div>
   </div>
   <div id="modal-root" class="modal-backdrop" hidden role="dialog" aria-modal="true"></div>
   <div id="toast-root" class="toast-host" aria-live="polite" aria-atomic="true"></div>
-  <script type="module" src="./src/v2/app.js"></script>
+  <script type="module" src="./src/v2/entry.js"></script>
 </body>
 </html>

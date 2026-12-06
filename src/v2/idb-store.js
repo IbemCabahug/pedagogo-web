@@ -171,6 +171,8 @@ export class PedagogoIdbStore {
         lastSyncedAt: null,
         pairedAt: null,
         pairedLabel: null,
+        lastVerifiedAt: null,
+        offlineGraceUntil: null,
         lastBackupAt: null,
       });
     }
@@ -263,8 +265,26 @@ export class PedagogoIdbStore {
       lessonPlans: lessonPlans.filter((p) => !p.deletedAt),
       tasks: tasks.filter((t) => !t.deletedAt),
       outbox: outbox.sort((a, b) => (a.enqueuedAtMs || 0) - (b.enqueuedAtMs || 0)),
-      syncMeta: syncMeta || { id: 'state', lastSeq: 0, lastSyncedAt: null, pairedAt: null, lastBackupAt: null },
+      syncMeta: syncMeta || {
+        id: 'state',
+        lastSeq: 0,
+        lastSyncedAt: null,
+        pairedAt: null,
+        pairedLabel: null,
+        lastVerifiedAt: null,
+        offlineGraceUntil: null,
+        lastBackupAt: null,
+      },
     };
+  }
+
+  /**
+   * Wipe all 8 IndexedDB object stores on this browser (used on shared-PC wipe or server revocation).
+   */
+  async clearAllData() {
+    for (const name of STORE_NAMES) {
+      await this.driver.clear(name);
+    }
   }
 
   async saveEntity(store, record, { queueSync = true, entityType = null } = {}) {
