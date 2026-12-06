@@ -1037,7 +1037,26 @@ Section 3: Child Protection Committee (CPC). Every elementary and secondary scho
     const keyTerm3 = sortedKeywords[2] || 'Assessment Practice';
 
     // --- TextRank Graph Algorithm (Power Iteration) ---
-    const n = sentences.length;
+    // Perf (§13): Cap candidate sentences to top 400 to prevent O(n^2) graph matrix
+    // explosion on huge documents (>100 pages). 400 sentences bounds the pairwise
+    // graph to ~79,800 edge checks instead of 1,000,000+, keeping execution <50ms.
+    let candidateSentences = sentences;
+    let candidateWordSets = sentenceWordSets;
+
+    if (sentences.length > 400) {
+      // Prioritize the top 400 longest sentences (longer academic sentences contain
+      // denser conceptual definitions), preserving document order for narrative flow.
+      const indexed = sentences.map((s, idx) => ({ s, idx, len: s.length }));
+      indexed.sort((a, b) => b.len - a.len);
+      const topIndices = new Set(indexed.slice(0, 400).map(item => item.idx));
+      candidateSentences = sentences.filter((_, idx) => topIndices.has(idx));
+      candidateWordSets = candidateSentences.map(s => {
+        const words = (s.toLowerCase().match(/\b[a-z]{3,}\b/g) || []).filter(w => !stopWords.has(w));
+        return new Set(words);
+      });
+    }
+
+    const n = candidateSentences.length;
     let scores = new Array(n).fill(1.0);
 
     if (n > 1) {
@@ -1047,13 +1066,14 @@ Section 3: Child Protection Committee (CPC). Every elementary and secondary scho
 
       for (let i = 0; i < n; i++) {
         for (let j = i + 1; j < n; j++) {
-          const setA = sentenceWordSets[i];
-          const setB = sentenceWordSets[j];
+          const setA = candidateWordSets[i];
+          const setB = candidateWordSets[j];
           if (setA.size === 0 || setB.size === 0) continue;
 
           let intersection = 0;
-          for (const word of setA) {
-            if (setB.has(word)) intersection++;
+          const [smaller, larger] = setA.size <= setB.size ? [setA, setB] : [setB, setA];
+          for (const word of smaller) {
+            if (larger.has(word)) intersection++;
           }
 
           if (intersection > 0) {
@@ -1066,14 +1086,21 @@ Section 3: Child Protection Committee (CPC). Every elementary and secondary scho
         }
       }
 
-      // 15 iterations of PageRank
+      // 15 iterations of PageRank (optimized row-major traversal with pre-factored degree scaling)
       const d = 0.85;
+      const invDegrees = degrees.map(deg => deg > 0 ? 1 / deg : 0);
+
       for (let iter = 0; iter < 15; iter++) {
         const nextScores = new Array(n).fill((1 - d));
-        for (let i = 0; i < n; i++) {
-          for (let j = 0; j < n; j++) {
-            if (i !== j && degrees[j] > 0) {
-              nextScores[i] += d * (weights[j][i] / degrees[j]) * scores[j];
+        for (let j = 0; j < n; j++) {
+          const invDeg = invDegrees[j];
+          if (invDeg === 0) continue;
+          const factor = d * invDeg * scores[j];
+          const wRow = weights[j];
+          for (let i = 0; i < n; i++) {
+            const w = wRow[i];
+            if (w > 0 && i !== j) {
+              nextScores[i] += factor * w;
             }
           }
         }
@@ -1082,7 +1109,7 @@ Section 3: Child Protection Committee (CPC). Every elementary and secondary scho
     }
 
     // Rank sentences by TextRank score
-    const rankedSentences = sentences.map((sentence, idx) => ({
+    const rankedSentences = candidateSentences.map((sentence, idx) => ({
       sentence,
       score: scores[idx] || 0,
       idx

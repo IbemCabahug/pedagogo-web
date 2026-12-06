@@ -7,8 +7,25 @@
 
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.mjs?url';
-import mammoth from 'mammoth';
-import JSZip from 'jszip';
+
+// Perf (§13): Dynamic loaders for mammoth & JSZip.
+// Keeps vendor-docs (~504 KB uncompressed, ~131 KB gzip) out of the initial
+// critical evaluation path. Only fetched over the wire when a student loads a .docx or .pptx.
+let _mammothPromise = null;
+async function getMammoth() {
+  if (!_mammothPromise) {
+    _mammothPromise = import('mammoth').then(m => m.default || m);
+  }
+  return _mammothPromise;
+}
+
+let _jszipPromise = null;
+async function getJSZip() {
+  if (!_jszipPromise) {
+    _jszipPromise = import('jszip').then(m => m.default || m);
+  }
+  return _jszipPromise;
+}
 
 // Configure PDF.js worker via Vite's bundled worker URL
 if (pdfjsLib && pdfjsLib.GlobalWorkerOptions) {
@@ -352,6 +369,7 @@ export class DocumentParser {
    */
   static async parseDocx(arrayBuffer, filename) {
     try {
+      const mammoth = await getMammoth();
       // Mammoth HTML conversion preserves headings and tables
       const htmlResult = await mammoth.convertToHtml({ arrayBuffer: arrayBuffer.slice(0) });
       const html = htmlResult.value || '';
@@ -444,6 +462,7 @@ export class DocumentParser {
    */
   static async parsePptx(arrayBuffer, filename) {
     try {
+      const JSZip = await getJSZip();
       const zip = await JSZip.loadAsync(arrayBuffer.slice(0));
       const parser = new DOMParser();
 
