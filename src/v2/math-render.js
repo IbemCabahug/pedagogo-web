@@ -123,6 +123,9 @@ export function renderFormulaHtml(rawExpr) {
   return `<span class="math-expr">${safe}</span>`;
 }
 
+/** Heuristic: does an inline backtick span look like a chem/physics formula? */
+const FORMULA_LIKE_RE = /[=^√∫∑→⇌]|->|\\frac|\\sqrt|\((?:aq|s|l|g)\)/;
+
 /**
  * Render Science reviewer Markdown containing display `$$...$$`, inline `$...$`,
  * chemical equations, physics formulas, Biology taxonomy italics (`*Homo sapiens*`),
@@ -131,29 +134,35 @@ export function renderFormulaHtml(rawExpr) {
 export function renderRichStudyMarkdown(rawMd) {
   if (!rawMd) return '';
   const blocks = [];
+  const displayBlocks = new Set();
+  const stash = (html, { display = false } = {}) => {
+    const idx = blocks.length;
+    blocks.push(html);
+    if (display) displayBlocks.add(idx);
+    return `\u0000MB${idx}\u0000`;
+  };
+
+  // Strip NUL bytes so control-char sentinels are collision-free with arbitrary text.
+  let text = String(rawMd).replace(/\0/g, '');
+
+  // Tokenize inline backtick spans BEFORE $$...$$ and $...$ so:
+  // - $ inside backticks (e.g. `x = $a$`) never gets hijacked by $...$
+  // - non-formula code spans (`**bold**`, `*italic*`, `[Slide 1]`, `pH_meter`) are shielded from Markdown transforms
+  text = text.replace(/`([^`\n]+)`/g, (_m, code) => {
+    if (FORMULA_LIKE_RE.test(code)) {
+      return stash(`<span class="formula-inline">${renderFormulaHtml(code)}</span>`);
+    }
+    return stash(`<code class="inline-code">${escapeHtml(code)}</code>`);
+  });
 
   // Stash display $$...$$ and inline $...$ BEFORE escapeHtml so formulas are never double-escaped
-  let text = String(rawMd).replace(/\$\$([\s\S]+?)\$\$/g, (_m, expr) => {
-    const idx = blocks.length;
-    blocks.push(`<div class="formula-callout">${renderFormulaHtml(expr)}</div>`);
-    return `@@MATHBLOCK_${idx}@@`;
-  });
-  text = text.replace(/\$([^$\n]{1,180})\$/g, (_m, expr) => {
-    const idx = blocks.length;
-    blocks.push(renderFormulaHtml(expr));
-    return `@@MATHBLOCK_${idx}@@`;
-  });
+  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_m, expr) =>
+    stash(`<div class="formula-callout">${renderFormulaHtml(expr)}</div>`, { display: true }),
+  );
+  text = text.replace(/\$([^$\n]{1,180})\$/g, (_m, expr) => stash(renderFormulaHtml(expr)));
 
   // Escape all remaining raw HTML
   let safe = escapeHtml(text);
-
-  // Inline backtick code spans — render formulas cleanly if they look like chem/physics equations
-  safe = safe.replace(/`([^`]+)`/g, (_m, code) => {
-    if (/[=^_√∫∑→⇌]|\\frac|\\sqrt|\((?:aq|s|l|g)\)/.test(code)) {
-      return `<span class="formula-inline">${renderFormulaHtml(code)}</span>`;
-    }
-    return `<code class="inline-code">${code}</code>`;
-  });
 
   safe = safe
     .replace(/^#### (.+)$/gm, '<h4>$1</h4>')
@@ -183,14 +192,20 @@ export function renderRichStudyMarkdown(rawMd) {
         out.push('</ul>');
         inList = false;
       }
-      if (line.trim()) out.push(line.startsWith('<h') || line.startsWith('@@MATHBLOCK_') ? line : `<p>${line}</p>`);
+      const trimmed = line.trim();
+      if (trimmed) {
+        const dispMatch = trimmed.match(/^\u0000MB(\d+)\u0000$/);
+        const isBlockEl = trimmed.startsWith('<h') || (dispMatch && displayBlocks.has(Number(dispMatch[1])));
+        out.push(isBlockEl ? trimmed : `<p>${line}</p>`);
+      }
     }
   }
   if (inList) out.push('</ul>');
 
   let finalHtml = out.join('\n');
-  blocks.forEach((html, idx) => {
-    finalHtml = finalHtml.replace(`@@MATHBLOCK_${idx}@@`, html);
-  });
+  // Restore in reverse order so nested sentinels (e.g., backtick spans inside $$...$$) resolve cleanly.
+  for (let idx = blocks.length - 1; idx >= 0; idx--) {
+    finalHtml = finalHtml.replace(`\u0000MB${idx}\u0000`, () => blocks[idx]);
+  }
   return finalHtml;
 }

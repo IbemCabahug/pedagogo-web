@@ -6,12 +6,72 @@
  */
 
 export const OFFLINE_GRACE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+export const SYNC_PUSH_MAX_ITEMS = 25;
+export const SYNC_PUSH_MAX_BYTES = 200_000;
+export const SYNC_PULL_PAGE_SIZE = 500;
+export const SYNC_PULL_MAX_PAGES = 40;
+
+const AUTH_CHANNEL_NAME = 'pedagogo-desk-auth';
+const REFRESH_LOCK_NAME = 'pedagogo-desk-auth-refresh';
+
+function utf8ByteLength(str) {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(str).length;
+  }
+  return str.length * 2;
+}
+
+/**
+ * Split queued outbox mutations into bounded push batches that respect both
+ * server count caps (`max(100)`) and Fastify bodyLimit (`262_144` bytes).
+ */
+export function chunkOutboxMutations(
+  outbox = [],
+  maxItems = SYNC_PUSH_MAX_ITEMS,
+  maxBytes = SYNC_PUSH_MAX_BYTES,
+) {
+  const batches = [];
+  let current = [];
+  let currentBytes = 20; // '{"mutations":[]}'
+
+  for (const m of outbox) {
+    const wire = {
+      clientMutationId: m.clientMutationId,
+      entityType: m.entityType,
+      entityId: m.entityId,
+      op: m.op,
+      expectedRevision: m.expectedRevision,
+      payload: m.payload,
+    };
+    const itemBytes = utf8ByteLength(JSON.stringify(wire)) + 1;
+    if (
+      current.length > 0 &&
+      (current.length >= maxItems || currentBytes + itemBytes > maxBytes)
+    ) {
+      batches.push(current);
+      current = [];
+      currentBytes = 20;
+    }
+    current.push({ local: m, wire });
+    currentBytes += itemBytes;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
 
 export class PedagogoCloudSync {
-  constructor({ store, onStateChange = null, onRevoked = null, fetchImpl = null, baseUrl = '' } = {}) {
+  constructor({
+    store,
+    onStateChange = null,
+    onRevoked = null,
+    onDisconnected = null,
+    fetchImpl = null,
+    baseUrl = '',
+  } = {}) {
     this.store = store;
     this.onStateChange = onStateChange;
     this.onRevoked = onRevoked;
+    this.onDisconnected = onDisconnected;
     this.fetch = fetchImpl || (typeof fetch !== 'undefined' ? fetch.bind(globalThis) : null);
     this.baseUrl = baseUrl;
     this.accessToken = null;
@@ -20,8 +80,82 @@ export class PedagogoCloudSync {
     this.statusMessage = 'Connecting to The Nest...';
     this.lastError = null;
     this.inFlight = null;
+    this._needsResync = false;
     this._refreshInFlight = null;
     this._revokedNotified = false;
+    this._authChannel = null;
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        this._authChannel = new BroadcastChannel(AUTH_CHANNEL_NAME);
+        if (typeof this._authChannel.unref === 'function') {
+          this._authChannel.unref();
+        }
+        this._authChannel.onmessage = (event) => {
+          const msg = event?.data;
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'token_refreshed' && msg.accessToken && Number(msg.accessTokenExpiresAtMs) > this.accessTokenExpiresAtMs) {
+            this.accessToken = msg.accessToken;
+            this.accessTokenExpiresAtMs = Number(msg.accessTokenExpiresAtMs);
+            this._revokedNotified = false;
+          } else if (msg.type === 'session_revoked') {
+            this.accessToken = null;
+            this.accessTokenExpiresAtMs = 0;
+            this._notifyRevoked();
+          } else if (msg.type === 'session_disconnected') {
+            this.accessToken = null;
+            this.accessTokenExpiresAtMs = 0;
+            if (typeof this.onDisconnected === 'function') {
+              try {
+                void this.onDisconnected();
+              } catch {
+                // Ignore handler errors during teardown
+              }
+            }
+          }
+        };
+      } catch {
+        this._authChannel = null;
+      }
+    }
+  }
+
+  destroy() {
+    if (this._authChannel) {
+      try {
+        this._authChannel.close();
+      } catch {
+        /* ignore */
+      }
+      this._authChannel = null;
+    }
+  }
+
+  _broadcastAuth(message) {
+    if (!this._authChannel) return;
+    try {
+      this._authChannel.postMessage(message);
+    } catch {
+      /* ignore closed channel */
+    }
+  }
+
+  async _readSyncMeta() {
+    if (!this.store) return null;
+    if (typeof this.store.getSyncMeta === 'function') return this.store.getSyncMeta();
+    return (await this.store.loadAll()).syncMeta;
+  }
+
+  async _readProfile() {
+    if (!this.store) return null;
+    if (typeof this.store.getProfile === 'function') return this.store.getProfile();
+    return (await this.store.loadAll()).profile;
+  }
+
+  async _readOutbox() {
+    if (!this.store) return [];
+    if (typeof this.store.getOutbox === 'function') return this.store.getOutbox();
+    return (await this.store.loadAll()).outbox || [];
   }
 
   emit() {
@@ -58,7 +192,8 @@ export class PedagogoCloudSync {
     if (!this.fetch) throw new Error('Fetch API unavailable.');
     const headers = { Accept: 'application/json' };
     if (body !== null) headers['Content-Type'] = 'application/json';
-    if (auth && this.accessToken) headers.Authorization = `Bearer ${this.accessToken}`;
+    const usedToken = auth ? this.accessToken : null;
+    if (usedToken) headers.Authorization = `Bearer ${usedToken}`;
 
     const res = await this.fetch(`${this.baseUrl}${path}`, {
       method,
@@ -68,6 +203,10 @@ export class PedagogoCloudSync {
     });
 
     if (res.status === 401 && auth && retryRefresh) {
+      if (usedToken && this.accessToken === usedToken) {
+        this.accessToken = null;
+        this.accessTokenExpiresAtMs = 0;
+      }
       const refreshStatus = await this.refreshAccessTokenWithStatus();
       if (refreshStatus === 'OK') {
         return this._request(path, { method, body, auth, retryRefresh: false });
@@ -91,12 +230,25 @@ export class PedagogoCloudSync {
    * - 'FORBIDDEN': origin allowlist rejection (HTTP 403 — lock safely WITHOUT wiping local data)
    * - 'OFFLINE': transient unreachable/cold-start states (network error, timeout, or 5xx)
    *
-   * Single-flight deduplicated so concurrent reconnect/sync callers never send the same
-   * rotated refresh cookie twice and trigger RFC 9700 reuse revocation.
+   * Serialized both in-tab (`_refreshInFlight`) and across same-origin tabs (Web Locks API +
+   * BroadcastChannel) so sibling tabs never replay a rotated refresh cookie and trigger revocation.
    */
   async refreshAccessTokenWithStatus({ timeoutMs = 8000 } = {}) {
     if (this._refreshInFlight) return this._refreshInFlight;
-    const p = this._doRefreshAccessTokenWithStatus({ timeoutMs }).finally(() => {
+    const runLocked = async () => {
+      const execute = async () => {
+        // Another tab may have broadcast a fresh token while we waited for the lock
+        if (this.accessToken && Date.now() < this.accessTokenExpiresAtMs - 60_000) {
+          return 'OK';
+        }
+        return this._doRefreshAccessTokenWithStatus({ timeoutMs });
+      };
+      if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+        return navigator.locks.request(REFRESH_LOCK_NAME, execute);
+      }
+      return execute();
+    };
+    const p = runLocked().finally(() => {
       if (this._refreshInFlight === p) {
         this._refreshInFlight = null;
       }
@@ -155,9 +307,14 @@ export class PedagogoCloudSync {
           ? new Date(data.accessTokenExpiresAt).getTime()
           : nowMs + 14 * 60 * 1000;
         this._revokedNotified = false;
+        this._broadcastAuth({
+          type: 'token_refreshed',
+          accessToken: this.accessToken,
+          accessTokenExpiresAtMs: this.accessTokenExpiresAtMs,
+        });
 
         if (this.store) {
-          const cur = (await this.store.loadAll()).syncMeta;
+          const cur = await this._readSyncMeta();
           await this.store.saveSyncMeta({
             pairedAt: cur?.pairedAt || nowIso,
             lastVerifiedAt: nowIso,
@@ -200,6 +357,11 @@ export class PedagogoCloudSync {
       ? new Date(data.accessTokenExpiresAt).getTime()
       : nowMs + 14 * 60 * 1000;
     this._revokedNotified = false;
+    this._broadcastAuth({
+      type: 'token_refreshed',
+      accessToken: this.accessToken,
+      accessTokenExpiresAtMs: this.accessTokenExpiresAtMs,
+    });
 
     await this.store.saveSyncMeta({
       pairedAt: nowIso,
@@ -213,7 +375,7 @@ export class PedagogoCloudSync {
   }
 
   /** Disconnect this laptop session, revoke server refresh session, and clear local pair metadata. */
-  async disconnect() {
+  async disconnect({ wipe = false } = {}) {
     try {
       await this._request('/pedagogo/auth/logout', { method: 'POST', body: {}, auth: true, retryRefresh: false });
     } catch {
@@ -227,21 +389,33 @@ export class PedagogoCloudSync {
       lastVerifiedAt: null,
       offlineGraceUntil: null,
     });
+    this._broadcastAuth({ type: wipe ? 'session_revoked' : 'session_disconnected' });
     this.setStatus('local', 'Disconnected from The Nest');
   }
 
   /** Push queued outbox mutations and pull tiny monotonic delta changes since lastSeq. */
   async syncNow() {
-    if (this.inFlight) return this.inFlight;
-    this.inFlight = this._doSync().finally(() => {
+    if (this.inFlight) {
+      this._needsResync = true;
+      return this.inFlight;
+    }
+    const runLoop = async () => {
+      let lastResult = null;
+      do {
+        this._needsResync = false;
+        lastResult = await this._doSync();
+      } while (this._needsResync && lastResult?.ok);
+      return lastResult;
+    };
+    this.inFlight = runLoop().finally(() => {
       this.inFlight = null;
     });
     return this.inFlight;
   }
 
   async _doSync() {
-    const state = await this.store.loadAll();
-    const pendingCount = state.outbox.length;
+    const [outbox, syncMeta] = await Promise.all([this._readOutbox(), this._readSyncMeta()]);
+    const pendingCount = outbox.length;
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       this.setStatus(
@@ -252,7 +426,7 @@ export class PedagogoCloudSync {
     }
 
     if (!this.accessToken || Date.now() > this.accessTokenExpiresAtMs - 30_000) {
-      if (!this.accessToken && !state.syncMeta?.pairedAt) {
+      if (!this.accessToken && !syncMeta?.pairedAt) {
         this.setStatus(
           'local',
           pendingCount > 0 ? `Local only · ${pendingCount} saved on laptop` : 'Local study desk',
@@ -262,6 +436,7 @@ export class PedagogoCloudSync {
       const refreshStatus = await this.refreshAccessTokenWithStatus();
       if (refreshStatus === 'UNAUTHORIZED') {
         this.setStatus('paused', 'Session ended — reconnect from The Nest');
+        this._broadcastAuth({ type: 'session_revoked' });
         this._notifyRevoked();
         return { ok: false, revoked: true };
       }
@@ -281,54 +456,73 @@ export class PedagogoCloudSync {
     this.setStatus('syncing', 'Syncing with The Nest…');
 
     try {
-      // 1. Push idempotent outbox mutations
-      if (state.outbox.length > 0) {
-        const pushRes = await this._request('/pedagogo/sync/push', {
-          method: 'POST',
-          body: {
-            mutations: state.outbox.map((m) => ({
-              clientMutationId: m.clientMutationId,
-              entityType: m.entityType,
-              entityId: m.entityId,
-              op: m.op,
-              expectedRevision: m.expectedRevision,
-              payload: m.payload,
-            })),
-          },
-        });
+      // 1. Push idempotent outbox mutations in bounded batches (<= 25 items, <= 200 KB)
+      let rejectedCount = 0;
+      if (outbox.length > 0) {
+        const batches = chunkOutboxMutations(outbox);
+        for (const batch of batches) {
+          const pushRes = await this._request('/pedagogo/sync/push', {
+            method: 'POST',
+            body: {
+              mutations: batch.map((entry) => entry.wire),
+            },
+          });
 
-        const results = Array.isArray(pushRes?.results) ? pushRes.results : [];
-        for (let i = 0; i < state.outbox.length; i++) {
-          const mut = state.outbox[i];
-          const resItem = results.find((r) => r.clientMutationId === mut.clientMutationId);
-          if (!resItem || resItem.status === 'applied' || resItem.status === 'duplicate' || resItem.status === 'conflict_copy') {
-            await this.store.removeOutboxMutation(mut.id);
+          const results = Array.isArray(pushRes?.results) ? pushRes.results : [];
+          const resultById = new Map(results.map((r) => [r.clientMutationId, r]));
+          for (const entry of batch) {
+            const resItem = resultById.get(entry.local.clientMutationId);
+            if (!resItem) continue; // Never drop unacknowledged mutations
+            if (
+              resItem.status === 'applied' ||
+              resItem.status === 'duplicate' ||
+              resItem.status === 'conflict_copy' ||
+              resItem.status === 'rejected'
+            ) {
+              if (resItem.status === 'rejected') rejectedCount += 1;
+              await this.store.removeOutboxMutation(entry.local.id);
+            }
           }
         }
       }
 
-      // 2. Pull tiny monotonic deltas since lastSeq
-      const since = Number(state.syncMeta?.lastSeq || 0);
-      const pullRes = await this._request(`/pedagogo/sync/changes?since=${since}`, { method: 'GET' });
-      await this.applyServerChanges(pullRes);
+      // 2. Pull tiny monotonic deltas in pages until caught up
+      let cursor = Number(syncMeta?.lastSeq || 0);
+      for (let page = 0; page < SYNC_PULL_MAX_PAGES; page++) {
+        const pullRes = await this._request(`/pedagogo/sync/changes?since=${cursor}`, { method: 'GET' });
+        await this.applyServerChanges(pullRes);
 
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
-      await this.store.saveSyncMeta({
-        lastSeq: Number(pullRes?.latestSeq ?? since),
-        lastSyncedAt: nowIso,
-        lastVerifiedAt: nowIso,
-        offlineGraceUntil: new Date(nowMs + OFFLINE_GRACE_TTL_MS).toISOString(),
-      });
+        const parsedSeq = Number(pullRes?.latestSeq);
+        const nextSeq = Number.isFinite(parsedSeq) ? parsedSeq : cursor;
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        await this.store.saveSyncMeta({
+          lastSeq: Math.max(cursor, nextSeq),
+          lastSyncedAt: nowIso,
+          lastVerifiedAt: nowIso,
+          offlineGraceUntil: new Date(nowMs + OFFLINE_GRACE_TTL_MS).toISOString(),
+        });
 
-      this.setStatus('synced', 'Synced with The Nest');
-      return { ok: true, latestSeq: pullRes?.latestSeq ?? since };
+        const pageCount = Array.isArray(pullRes?.changes) ? pullRes.changes.length : 0;
+        if (pageCount < SYNC_PULL_PAGE_SIZE || nextSeq <= cursor) {
+          cursor = Math.max(cursor, nextSeq);
+          break;
+        }
+        cursor = nextSeq;
+      }
+
+      this.setStatus(
+        'synced',
+        rejectedCount > 0 ? `Synced (${rejectedCount} item skipped)` : 'Synced with The Nest',
+      );
+      return { ok: true, latestSeq: cursor, rejectedCount };
     } catch (err) {
-      const remaining = (await this.store.loadAll()).outbox.length;
+      const remaining = (await this._readOutbox()).length;
       if (err?.status === 401) {
         this.accessToken = null;
         this.accessTokenExpiresAtMs = 0;
         this.setStatus('paused', 'Session ended — reconnect from The Nest', err.message);
+        this._broadcastAuth({ type: 'session_revoked' });
         this._notifyRevoked();
         return { ok: false, revoked: true, error: err?.message };
       }
@@ -353,20 +547,24 @@ export class PedagogoCloudSync {
 
   async applyServerChanges(pullRes) {
     if (!pullRes || typeof pullRes !== 'object') return;
-    if (pullRes.profile) {
-      const cur = (await this.store.loadAll()).profile;
+    const pendingOutbox = await this._readOutbox();
+    const pendingKeys = new Set(pendingOutbox.map((m) => `${m.entityType}:${m.entityId}`));
+    const hasPendingProfile = pendingOutbox.some((m) => m.entityType === 'profile');
+
+    if (pullRes.profile && !hasPendingProfile) {
+      const cur = await this._readProfile();
       await this.store.saveEntity(
         'profile',
         {
           ...cur,
           ...pullRes.profile,
           id: 'current',
-          cheerNote: pullRes.cheerNote ?? cur.cheerNote ?? null,
+          cheerNote: pullRes.cheerNote ?? cur?.cheerNote ?? null,
         },
         { queueSync: false },
       );
     } else if (pullRes.cheerNote !== undefined) {
-      const cur = (await this.store.loadAll()).profile;
+      const cur = await this._readProfile();
       await this.store.saveEntity('profile', { ...cur, cheerNote: pullRes.cheerNote }, { queueSync: false });
     }
 
@@ -381,6 +579,8 @@ export class PedagogoCloudSync {
     for (const ch of pullRes.changes || []) {
       const storeName = mapStore[ch.entityType];
       if (!storeName || !ch.entityId) continue;
+      // Never overwrite local entities that still have unpushed mutations in the outbox
+      if (pendingKeys.has(`${ch.entityType}:${ch.entityId}`)) continue;
       if (ch.op === 'delete') {
         await this.store.softDeleteEntity(storeName, ch.entityId, { queueSync: false });
       } else if (ch.payload) {

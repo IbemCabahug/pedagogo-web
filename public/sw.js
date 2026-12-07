@@ -1,9 +1,9 @@
 /* Pedagogo Desk V2 service worker — offline-first app shell scoped strictly to /desk/ (zero API caching). */
-const CACHE_NAME = 'pedagogo-desk-v2-' + (self.__PRECACHE_BUILD || 'dev');
-const APP_SHELL = ['./index.html', './manifest.webmanifest'];
-
 self.__PRECACHE_BUILD = '';
 self.__PRECACHE_MANIFEST = [];
+
+const CACHE_NAME = 'pedagogo-desk-v2-' + (self.__PRECACHE_BUILD || 'dev');
+const APP_SHELL = ['./index.html', './manifest.webmanifest'];
 
 function getScopePath() {
   try {
@@ -11,6 +11,30 @@ function getScopePath() {
   } catch {
     return '/';
   }
+}
+
+function makeOfflineResponse() {
+  if (typeof Response !== 'undefined') {
+    return new Response('Offline', {
+      status: 503,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    });
+  }
+  return { status: 503, ok: false };
+}
+
+function scheduleCachePut(event, key, response) {
+  const copy = response.clone();
+  const task = caches
+    .open(CACHE_NAME)
+    .then((cache) => cache.put(key, copy))
+    .catch(() => {
+      /* ignore quota / transient cache write errors */
+    });
+  if (event && typeof event.waitUntil === 'function') {
+    event.waitUntil(task);
+  }
+  return task;
 }
 
 self.addEventListener('install', (event) => {
@@ -57,6 +81,15 @@ self.addEventListener('message', (event) => {
   }
 });
 
+function isCacheableAssetResponse(res) {
+  if (!res || res.status !== 200) return false;
+  const contentType = String(res.headers?.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) return false;
+  const cacheControl = String(res.headers?.get('cache-control') || '').toLowerCase();
+  if (cacheControl.includes('no-store')) return false;
+  return true;
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -81,14 +114,18 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
-        .then((res) => {
+        .then(async (res) => {
           if (res && res.status === 200) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', copy));
+            scheduleCachePut(event, './index.html', res);
+            return res;
+          }
+          if (res && res.status >= 500) {
+            const cachedShell = await caches.match('./index.html');
+            if (cachedShell) return cachedShell;
           }
           return res;
         })
-        .catch(() => caches.match('./index.html')),
+        .catch(async () => (await caches.match('./index.html')) || makeOfflineResponse()),
     );
     return;
   }
@@ -99,13 +136,14 @@ self.addEventListener('fetch', (event) => {
       caches.match(request).then(
         (cached) =>
           cached ||
-          fetch(request).then((res) => {
-            if (res && res.status === 200) {
-              const copy = res.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-            }
-            return res;
-          }),
+          fetch(request)
+            .then((res) => {
+              if (isCacheableAssetResponse(res)) {
+                scheduleCachePut(event, request, res);
+              }
+              return res;
+            })
+            .catch(() => makeOfflineResponse()),
       ),
     );
     return;
@@ -116,13 +154,15 @@ self.addEventListener('fetch', (event) => {
     caches.match(request).then((cached) => {
       const live = fetch(request)
         .then((res) => {
-          if (res && res.status === 200) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          if (isCacheableAssetResponse(res)) {
+            scheduleCachePut(event, request, res);
           }
           return res;
         })
-        .catch(() => cached);
+        .catch(() => cached || makeOfflineResponse());
+      if (cached && event && typeof event.waitUntil === 'function') {
+        event.waitUntil(live.catch(() => {}));
+      }
       return cached || live;
     }),
   );

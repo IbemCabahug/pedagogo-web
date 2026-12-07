@@ -4,6 +4,101 @@
 import { escapeHtml } from '../../utils/sanitize.js';
 import { buildDailyFocusPlan, computeQuietGrowth, isoDateOnly } from '../companion-engine.js';
 
+/**
+ * Apply "Swap" overrides: swaps maps slot index -> pinned slot ID (string) or legacy
+ * numeric rotation count. Pinned IDs keep each swapped slot anchored so swapping
+ * another index (e.g. Slot 0) never flips an already-swapped slot (e.g. Slot 1).
+ */
+export function applySlotSwaps(slots = [], backupSlots = [], swaps = null) {
+  if (!swaps || swaps.size === 0 || slots.length === 0) return slots;
+  const out = slots.slice();
+  const byId = new Map();
+  for (const candidate of [...slots, ...backupSlots]) {
+    if (candidate && candidate.id && !byId.has(candidate.id)) {
+      byId.set(candidate.id, candidate);
+    }
+  }
+
+  for (const [idx, val] of swaps.entries()) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= out.length) continue;
+    if (typeof val === 'string') {
+      const target = byId.get(val);
+      if (!target) continue;
+      const shownElsewhere = out.some((s, i) => i !== idx && s?.id === target.id);
+      if (!shownElsewhere) {
+        out[idx] = target;
+      }
+      continue;
+    }
+    if (backupSlots.length === 0) continue;
+    const shownIds = new Set(out.filter((_s, i) => i !== idx).map((s) => s.id));
+    const pool = [];
+    const seen = new Set();
+    for (const candidate of [slots[idx], ...backupSlots]) {
+      if (!candidate || !candidate.id || seen.has(candidate.id) || shownIds.has(candidate.id)) continue;
+      seen.add(candidate.id);
+      pool.push(candidate);
+    }
+    if (pool.length === 0) continue;
+    out[idx] = pool[Number(val) % pool.length];
+  }
+  return out;
+}
+
+/**
+ * Compute the next pinned swap Map when the student clicks "Swap" on slot `idx`.
+ * Preserves every other already-swapped slot's pinned ID and reports `changed: false`
+ * when no unused backup remains for `idx`.
+ */
+export function computeNextSlotSwap(slots = [], backupSlots = [], swaps = null, idx = 0) {
+  const currentSwaps = new Map(swaps || []);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= slots.length) {
+    return { changed: false, nextSwaps: currentSwaps, previousId: null, nextId: null };
+  }
+  const current = applySlotSwaps(slots, backupSlots, swaps);
+  const currentSlot = current[idx];
+  const shownElsewhere = new Set(current.filter((_s, i) => i !== idx).map((s) => s?.id));
+  const pool = [];
+  const seen = new Set();
+  for (const candidate of [slots[idx], ...backupSlots]) {
+    if (!candidate || !candidate.id || seen.has(candidate.id) || shownElsewhere.has(candidate.id)) continue;
+    seen.add(candidate.id);
+    pool.push(candidate);
+  }
+  if (pool.length <= 1) {
+    return {
+      changed: false,
+      nextSwaps: currentSwaps,
+      previousId: currentSlot?.id || null,
+      nextId: currentSlot?.id || null,
+    };
+  }
+  const curPos = pool.findIndex((s) => s.id === currentSlot?.id);
+  const nextSlot = pool[(curPos + 1) % pool.length];
+  const nextSwaps = new Map();
+  if (swaps) {
+    for (const [k] of swaps.entries()) {
+      if (k === idx) continue;
+      if (k >= 0 && k < current.length && current[k]?.id && current[k].id !== slots[k]?.id) {
+        nextSwaps.set(k, current[k].id);
+      }
+    }
+  }
+  if (nextSlot.id !== slots[idx]?.id) {
+    nextSwaps.set(idx, nextSlot.id);
+  }
+  return {
+    changed: nextSlot.id !== currentSlot?.id,
+    nextSwaps,
+    previousId: currentSlot?.id || null,
+    nextId: nextSlot.id,
+  };
+}
+
+export function hasEligibleSwap(slots = [], backupSlots = [], swaps = null, idx = 0) {
+  return computeNextSlotSwap(slots, backupSlots, swaps, idx).changed;
+}
+
 function greetingForHour(hour) {
   if (hour >= 5 && hour < 12) return 'Good morning';
   if (hour >= 12 && hour < 17) return 'Good afternoon';
@@ -23,6 +118,7 @@ export function renderTodayView(state, ctx) {
     now,
   });
   const growth = computeQuietGrowth(studyItems, subjects);
+  const displaySlots = applySlotSwaps(plan.slots, plan.backupSlots, ctx.swappedSlots);
 
   // Determine today's classes (1=Mon .. 7=Sun)
   const jsDay = now.getDay();
@@ -74,10 +170,11 @@ export function renderTodayView(state, ctx) {
 
   const slotsHtml =
     plan.slots.length > 0
-      ? plan.slots
+      ? displaySlots
           .map((slot, idx) => {
             const shrunk = ctx.shrunkSlots?.has(slot.id);
             const mins = shrunk ? 5 : slot.estimatedMinutes;
+            const canSwap = hasEligibleSwap(plan.slots, plan.backupSlots, ctx.swappedSlots, idx);
             return `
               <div class="slot-card" data-slot-id="${escapeHtml(slot.id)}">
                 <div class="slot-meta">
@@ -93,7 +190,7 @@ export function renderTodayView(state, ctx) {
                 <div class="row">
                   <button type="button" class="btn btn-primary btn-sm" data-action="start-slot" data-view="${escapeHtml(slot.actionView)}" data-target="${escapeHtml(slot.actionTargetId || '')}">Start</button>
                   <button type="button" class="btn btn-sm" data-action="shrink-slot" data-slot-id="${escapeHtml(slot.id)}" title="Shrink to a gentle 5-minute session">${shrunk ? 'Full' : '5 min'}</button>
-                  ${plan.backupSlots.length > 0 ? `<button type="button" class="btn btn-sm" data-action="swap-slot" data-slot-idx="${idx}">Swap</button>` : ''}
+                  ${plan.backupSlots.length > 0 ? `<button type="button" class="btn btn-sm" data-action="swap-slot" data-slot-idx="${idx}" ${canSwap ? '' : 'disabled aria-disabled="true" title="No other focus backup available"'}>Swap</button>` : ''}
                 </div>
               </div>`;
           })

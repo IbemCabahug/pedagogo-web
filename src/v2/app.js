@@ -33,7 +33,7 @@ import {
   convertScienceUnit,
   searchPeriodicElements,
 } from './science-reference.js';
-import { renderTodayView } from './views/today-view.js';
+import { computeNextSlotSwap, renderTodayView } from './views/today-view.js';
 import { renderSubjectsView } from './views/subjects-view.js';
 import { renderStudioView } from './views/studio-view.js';
 import { renderPracticeView } from './views/practice-view.js';
@@ -48,6 +48,52 @@ const NAV_ITEMS = [
   { id: 'practice', label: 'Practice & Science Deck' },
   { id: 'lesson', label: 'Demo Lesson Planner' },
 ];
+
+export function isLessonDraftDirty(draft = {}, base = {}, { sectionEntries = null, defaultSchoolHeader = '' } = {}) {
+  const baseSchool = String(base.schoolHeader ?? (base.id ? '' : defaultSchoolHeader)).trim();
+  const baseDomain = base.scienceDomain || base.sections?._scienceDomain || DEPED_SCIENCE_DOMAINS[0];
+  const basePhenomenon = String(base.anchoringPhenomenon ?? base.sections?._anchoringPhenomenon ?? '').trim();
+  const baseSafety = String(base.labSafetyPrecautions ?? base.sections?._labSafetyPrecautions ?? '').trim();
+  const baseMisconceptions = String(base.commonMisconceptions ?? base.sections?._commonMisconceptions ?? '').trim();
+  const baseGrade = String(base.gradeLevel || 'Grade 8').trim();
+  const draftIms = Array.isArray(draft.imsChecklist)
+    ? draft.imsChecklist.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+  const baseIms = Array.isArray(base.imsChecklist)
+    ? base.imsChecklist.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+  const draftStrands = Array.isArray(draft.ppstStrands) ? [...draft.ppstStrands].sort() : [];
+  const baseStrands = Array.isArray(base.ppstStrands)
+    ? [...base.ppstStrands].sort()
+    : base.id
+      ? []
+      : ['1.1', '4.1'];
+
+  if (String(draft.title || '').trim() !== String(base.title || '').trim()) return true;
+  if (String(draft.schoolHeader || '').trim() !== baseSchool) return true;
+  if ((draft.scienceDomain || DEPED_SCIENCE_DOMAINS[0]) !== baseDomain) return true;
+  if (String(draft.subjectId || '') !== String(base.subjectId || '')) return true;
+  if (String(draft.gradeLevel || 'Grade 8').trim() !== baseGrade) return true;
+  if (String(draft.topic || '').trim() !== String(base.topic || '').trim()) return true;
+  if (String(draft.anchoringPhenomenon || '').trim() !== basePhenomenon) return true;
+  if (String(draft.labSafetyPrecautions || '').trim() !== baseSafety) return true;
+  if (String(draft.commonMisconceptions || '').trim() !== baseMisconceptions) return true;
+  if (String(draft.objectives || '').trim() !== String(base.objectives || '').trim()) return true;
+  if (draftIms.length !== baseIms.length || draftIms.some((v, i) => v !== baseIms[i])) return true;
+  if (draftStrands.length !== baseStrands.length || draftStrands.some((v, i) => v !== baseStrands[i])) return true;
+
+  if (sectionEntries !== null) {
+    return sectionEntries.some(([key, value]) => String(value || '') !== String(base.sections?.[key] || ''));
+  }
+  const sectionKeys = new Set([
+    ...Object.keys(base.sections || {}).filter((k) => !k.startsWith('_')),
+    ...Object.keys(draft.sections || {}).filter((k) => !k.startsWith('_')),
+  ]);
+  for (const key of sectionKeys) {
+    if (String(draft.sections?.[key] || '') !== String(base.sections?.[key] || '')) return true;
+  }
+  return false;
+}
 
 class PedagogoV2App {
   constructor({ store = null, sync = null, initialMode = 'online', skipInitialSync = false, onRelock = null } = {}) {
@@ -66,16 +112,21 @@ class PedagogoV2App {
       await wipeBrowserData(this.store);
       this.relock('revoked');
     };
+    const handleDisconnected = () => {
+      this.relock('locked');
+    };
 
     if (sync) {
       this.sync = sync;
       this.sync.onStateChange = handleStateChange;
       this.sync.onRevoked = handleRevoked;
+      this.sync.onDisconnected = handleDisconnected;
     } else {
       this.sync = new PedagogoCloudSync({
         store: this.store,
         onStateChange: handleStateChange,
         onRevoked: handleRevoked,
+        onDisconnected: handleDisconnected,
       });
     }
 
@@ -93,6 +144,7 @@ class PedagogoV2App {
       completedTodayMins: 0,
       shrunkSlots: new Set(),
       activeReviewerId: null,
+      activeReviewerBaseRevision: null,
       studioDraft: null,
       studioSubjectFilter: 'ALL',
       studioBusy: false,
@@ -104,15 +156,19 @@ class PedagogoV2App {
       drillAnswerShown: false,
       taskFilter: 'OPEN',
       activeLessonId: null,
+      activeLessonBaseRevision: null,
       lessonDraft: null,
+      swappedSlots: new Map(),
     };
     this._activeModalCleanup = null;
     this._syncDebounce = null;
+    this._pendingBackgroundRender = false;
+    this._globalListeners = null;
   }
 
   async boot() {
     this.state = await this.store.init();
-    this.applyTheme(this.state.profile.themeMode || 'light');
+    this.applyTheme(this.state.profile.themeMode || 'auto');
     this.render();
     this.bindGlobalEvents();
     this.registerServiceWorker();
@@ -126,13 +182,16 @@ class PedagogoV2App {
     // Skip immediate startup sync if we just synced during pairWithCode() or entered in offline grace
     // (entry.js handles background offline re-verification via single-flight refresh).
     if (!this.skipInitialSync && this.initialMode !== 'offline') {
-      void this.sync.syncNow().then(async (res) => {
-        if (res?.ok) {
-          this.state = await this.store.loadAll();
-          this.applyTheme(this.state.profile.themeMode || 'light');
-          this.render();
-        }
-      });
+      void this.sync
+        .syncNow()
+        .then(async (res) => {
+          if (res?.ok) {
+            await this.refreshStateFromBackgroundSync();
+          }
+        })
+        .catch(() => {
+          /* status handled by sync controller */
+        });
     }
   }
 
@@ -142,9 +201,34 @@ class PedagogoV2App {
     }
   }
 
+  destroy() {
+    if (this._syncDebounce) {
+      clearTimeout(this._syncDebounce);
+      this._syncDebounce = null;
+    }
+    if (this._globalListeners && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this._globalListeners.onKeyDown);
+      window.removeEventListener('online', this._globalListeners.onOnline);
+      window.removeEventListener('offline', this._globalListeners.onOffline);
+      this._globalListeners = null;
+    }
+    try {
+      this.focusCtrl?.destroy?.();
+    } catch {
+      /* ignore focus audio cleanup errors */
+    }
+    try {
+      this.sync?.destroy?.();
+    } catch {
+      /* ignore sync cleanup errors */
+    }
+    this.closeModal();
+  }
+
   relock(reason = 'locked') {
     if (this._relocking) return;
     this._relocking = true;
+    this.destroy();
     if (typeof this.onRelock === 'function') {
       this.onRelock(reason);
       return;
@@ -183,12 +267,108 @@ class PedagogoV2App {
   scheduleSync() {
     if (this._syncDebounce) clearTimeout(this._syncDebounce);
     this._syncDebounce = setTimeout(async () => {
-      const res = await this.sync.syncNow();
-      if (res?.ok) {
-        this.state = await this.store.loadAll();
-        this.render();
+      try {
+        const res = await this.sync.syncNow();
+        if (res?.ok) {
+          await this.refreshStateFromBackgroundSync();
+        }
+      } catch {
+        /* status already surfaced by cloud-sync */
       }
     }, 1200);
+  }
+
+  /**
+   * Capture active drafts against the pre-sync baseline BEFORE loading pulled store updates
+   * so untouched editors never get falsely marked dirty against newer remote revisions.
+   */
+  async refreshStateFromBackgroundSync() {
+    this.captureActiveEditorDrafts();
+    this.state = await this.store.loadAll();
+    this.applyTheme(this.state.profile.themeMode || 'auto');
+    this.renderAfterBackgroundSync({ draftsAlreadyCaptured: true });
+  }
+
+  isModalOpen() {
+    const host = typeof document !== 'undefined' ? document.getElementById('modal-root') : null;
+    return Boolean(host && !host.hidden);
+  }
+
+  /** True when the student is typing inside a Reviewer Studio / Lesson Planner field. */
+  isEditingForm() {
+    if (this.activeView !== 'studio' && this.activeView !== 'lesson') return false;
+    const el = typeof document !== 'undefined' ? document.activeElement : null;
+    const root = document.getElementById('pedagogo-v2-root');
+    if (!el || !root || !root.contains(el)) return false;
+    return /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable === true;
+  }
+
+  /** Copy unsaved editor values into ctx drafts so a programmatic re-render never loses text. */
+  captureActiveEditorDrafts() {
+    if (this.activeView === 'studio') {
+      const titleEl = document.getElementById('studio-rev-title');
+      const mdEl = document.getElementById('studio-rev-markdown');
+      if (!titleEl || !mdEl) return;
+      const subjectId = document.getElementById('studio-rev-subject')?.value || '';
+      const base =
+        this.ctx.studioDraft || this.state.reviewers.find((r) => r.id === this.ctx.activeReviewerId) || {};
+      const baseRevision =
+        this.ctx.studioDraft?.baseRevision ??
+        this.ctx.activeReviewerBaseRevision ??
+        (base.id ? Number(base.revision || 0) : 0);
+      const dirty =
+        titleEl.value !== (base.title || '') ||
+        mdEl.value !== (base.contentMarkdown || '') ||
+        subjectId !== (base.subjectId || '');
+      if (this.ctx.studioDraft || dirty) {
+        this.ctx.studioDraft = {
+          ...base,
+          baseRevision,
+          title: titleEl.value,
+          subjectId,
+          contentMarkdown: mdEl.value,
+        };
+      }
+    } else if (this.activeView === 'lesson') {
+      if (!document.getElementById('lp-title')) return;
+      const base = this.ctx.lessonDraft || this.state.lessonPlans.find((p) => p.id === this.ctx.activeLessonId) || {};
+      const draft = this.readLessonFormIntoDraft();
+      const sectionEntries = Array.from(document.querySelectorAll('[data-lp-section]')).map((el) => [
+        el.dataset.lpSection,
+        el.value,
+      ]);
+      const dirty = isLessonDraftDirty(draft, base, {
+        sectionEntries,
+        defaultSchoolHeader: this.state.profile?.schoolDefault || '',
+      });
+      if (this.ctx.lessonDraft || dirty) this.ctx.lessonDraft = draft;
+    }
+  }
+
+  /** Background sync re-render: never clobber an active editor or detach focus behind an open modal. */
+  renderAfterBackgroundSync({ draftsAlreadyCaptured = false } = {}) {
+    if (this.isEditingForm()) {
+      this.updateSyncBadge();
+      return;
+    }
+    if (this.isModalOpen()) {
+      this._pendingBackgroundRender = true;
+      this.updateSyncBadge();
+      return;
+    }
+    this._pendingBackgroundRender = false;
+    if (!draftsAlreadyCaptured) {
+      this.captureActiveEditorDrafts();
+    }
+    if (!this.ctx.studioDraft && this.ctx.activeReviewerId) {
+      const freshRev = this.state.reviewers.find((r) => r.id === this.ctx.activeReviewerId);
+      if (freshRev) this.ctx.activeReviewerBaseRevision = Number(freshRev.revision || 0);
+    }
+    if (!this.ctx.lessonDraft && this.ctx.activeLessonId) {
+      const freshLp = this.state.lessonPlans.find((p) => p.id === this.ctx.activeLessonId);
+      if (freshLp) this.ctx.activeLessonBaseRevision = Number(freshLp.revision || 0);
+    }
+    this.render();
   }
 
   async reloadAndRender({ triggerSync = false } = {}) {
@@ -284,7 +464,12 @@ class PedagogoV2App {
   }
 
   bindGlobalEvents() {
-    window.addEventListener('keydown', (e) => {
+    if (this._globalListeners && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this._globalListeners.onKeyDown);
+      window.removeEventListener('online', this._globalListeners.onOnline);
+      window.removeEventListener('offline', this._globalListeners.onOffline);
+    }
+    const onKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         this.openSearchModal();
@@ -298,10 +483,13 @@ class PedagogoV2App {
           this.render();
         }
       }
-    });
-
-    window.addEventListener('online', () => this.scheduleSync());
-    window.addEventListener('offline', () => this.sync.setStatus('offline', 'Offline · ready to study'));
+    };
+    const onOnline = () => this.scheduleSync();
+    const onOffline = () => this.sync.setStatus('offline', 'Offline · ready to study');
+    this._globalListeners = { onKeyDown, onOnline, onOffline };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
   }
 
   bindViewEvents() {
@@ -439,7 +627,7 @@ class PedagogoV2App {
         const res = await this.sync.syncNow();
         if (res?.ok) {
           this.toast('Synced cleanly with The Nest.');
-          await this.reloadAndRender();
+          await this.refreshStateFromBackgroundSync();
         } else if (res?.unpaired) {
           this.openSettingsModal();
         }
@@ -462,13 +650,37 @@ class PedagogoV2App {
         break;
       }
 
+      case 'swap-slot': {
+        const idx = Number(data.slotIdx);
+        if (!Number.isInteger(idx) || idx < 0) return;
+        const plan = buildDailyFocusPlan({
+          subjects: this.state.subjects,
+          tasks: this.state.tasks,
+          reviewers: this.state.reviewers,
+          studyItems: this.state.studyItems,
+          profile: this.state.profile,
+          completedTodayMins: this.ctx.completedTodayMins || 0,
+        });
+        const swapRes = computeNextSlotSwap(plan.slots, plan.backupSlots, this.ctx.swappedSlots, idx);
+        if (!swapRes.changed) {
+          this.toast('No other focus backup available.');
+          return;
+        }
+        this.ctx.swappedSlots = swapRes.nextSwaps;
+        this.render();
+        this.toast('Swapped focus slot.');
+        break;
+      }
+
       case 'start-slot': {
         this.activeView = data.view || 'practice';
         if (data.view === 'practice' && data.target) {
           this.ctx.practiceSubjectId = data.target;
           this.ctx.practiceMode = 'recall';
         } else if (data.view === 'studio' && data.target) {
+          const rev = this.state.reviewers.find((r) => r.id === data.target);
           this.ctx.activeReviewerId = data.target;
+          this.ctx.activeReviewerBaseRevision = rev ? Number(rev.revision || 0) : 0;
           this.ctx.studioDraft = null;
         }
         this.render();
@@ -480,7 +692,9 @@ class PedagogoV2App {
         if (!r) return;
         this.activeView = r.view || 'studio';
         if (r.view === 'studio' && r.entityId) {
+          const rev = this.state.reviewers.find((x) => x.id === r.entityId);
           this.ctx.activeReviewerId = r.entityId;
+          this.ctx.activeReviewerBaseRevision = rev ? Number(rev.revision || 0) : 0;
           this.ctx.studioDraft = null;
         } else if (r.view === 'practice') {
           this.ctx.practiceSubjectId = r.subjectId || 'ALL';
@@ -550,8 +764,11 @@ class PedagogoV2App {
 
       // Reviewer Studio
       case 'new-blank-reviewer':
+        this.ctx.activeReviewerId = null;
+        this.ctx.activeReviewerBaseRevision = 0;
         this.ctx.studioDraft = {
           id: null,
+          baseRevision: 0,
           title: '',
           subjectId: this.ctx.studioSubjectFilter !== 'ALL' ? this.ctx.studioSubjectFilter : '',
           contentMarkdown: '',
@@ -566,6 +783,7 @@ class PedagogoV2App {
         const rev = this.state.reviewers.find((r) => r.id === data.reviewerId);
         if (!rev) return;
         this.ctx.activeReviewerId = rev.id;
+        this.ctx.activeReviewerBaseRevision = Number(rev.revision || 0);
         this.ctx.studioDraft = null;
         await this.updateLastResume({
           view: 'studio',
@@ -584,7 +802,11 @@ class PedagogoV2App {
         if (!rev) return;
         this.openConfirmModal(`Delete "${rev.title}"?`, 'This removes the compact reviewer from your desk.', async () => {
           await this.store.softDeleteEntity('reviewers', rev.id, { entityType: 'reviewer' });
-          if (this.ctx.activeReviewerId === rev.id) this.ctx.activeReviewerId = null;
+          if (this.ctx.activeReviewerId === rev.id) {
+            this.ctx.activeReviewerId = null;
+            this.ctx.activeReviewerBaseRevision = null;
+            this.ctx.studioDraft = null;
+          }
           this.toast('Reviewer deleted.');
           await this.reloadAndRender({ triggerSync: true });
         });
@@ -698,8 +920,10 @@ class PedagogoV2App {
       // Demo Lesson Planner (7Es Science Default)
       case 'new-lesson':
         this.ctx.activeLessonId = null;
+        this.ctx.activeLessonBaseRevision = 0;
         this.ctx.lessonDraft = {
           id: null,
+          baseRevision: 0,
           templateType: '7Es',
           title: '',
           topic: '',
@@ -717,11 +941,14 @@ class PedagogoV2App {
         };
         this.render();
         break;
-      case 'open-lesson':
+      case 'open-lesson': {
+        const lp = this.state.lessonPlans.find((p) => p.id === data.lessonId);
         this.ctx.activeLessonId = data.lessonId;
+        this.ctx.activeLessonBaseRevision = lp ? Number(lp.revision || 0) : 0;
         this.ctx.lessonDraft = null;
         this.render();
         break;
+      }
       case 'save-lesson':
         await this.saveActiveLessonPlan();
         break;
@@ -730,7 +957,11 @@ class PedagogoV2App {
         if (!p) return;
         this.openConfirmModal('Delete Demo Lesson Plan?', `Remove "${p.title || 'this plan'}"?`, async () => {
           await this.store.softDeleteEntity('lesson_plans', p.id, { entityType: 'lesson_plan' });
-          if (this.ctx.activeLessonId === p.id) this.ctx.activeLessonId = null;
+          if (this.ctx.activeLessonId === p.id) {
+            this.ctx.activeLessonId = null;
+            this.ctx.activeLessonBaseRevision = null;
+            this.ctx.lessonDraft = null;
+          }
           this.toast('Demo lesson plan deleted.');
           await this.reloadAndRender({ triggerSync: true });
         });
@@ -774,8 +1005,11 @@ class PedagogoV2App {
     try {
       const parsed = await DocumentParser.parseFile(file);
       const extracted = DocumentSummarizer.extractSourceAnchoredReviewer(parsed);
+      this.ctx.activeReviewerId = null;
+      this.ctx.activeReviewerBaseRevision = 0;
       this.ctx.studioDraft = {
         id: null,
+        baseRevision: 0,
         title: extracted.title,
         subjectId: this.ctx.studioSubjectFilter !== 'ALL' ? this.ctx.studioSubjectFilter : '',
         contentMarkdown: extracted.markdown,
@@ -811,6 +1045,10 @@ class PedagogoV2App {
       return;
     }
     const base = this.ctx.studioDraft || this.state.reviewers.find((r) => r.id === this.ctx.activeReviewerId) || {};
+    const expectedRevision =
+      this.ctx.studioDraft?.baseRevision ??
+      this.ctx.activeReviewerBaseRevision ??
+      (base.id ? Number(base.revision || 0) : 0);
     const record = await this.store.saveEntity(
       'reviewers',
       {
@@ -823,9 +1061,10 @@ class PedagogoV2App {
         completeness: base.completeness || 'complete',
         photoAttachments: base.photoAttachments || [],
       },
-      { entityType: 'reviewer' },
+      { entityType: 'reviewer', expectedRevision },
     );
     this.ctx.activeReviewerId = record.id;
+    this.ctx.activeReviewerBaseRevision = record.revision;
     this.ctx.studioDraft = null;
     await this.updateLastResume({
       view: 'studio',
@@ -866,6 +1105,10 @@ class PedagogoV2App {
 
   readLessonFormIntoDraft() {
     const base = this.ctx.lessonDraft || this.state.lessonPlans.find((p) => p.id === this.ctx.activeLessonId) || {};
+    const baseRevision =
+      this.ctx.lessonDraft?.baseRevision ??
+      this.ctx.activeLessonBaseRevision ??
+      (base.id ? Number(base.revision || 0) : 0);
     const sections = { ...(base.sections || {}) };
     document.querySelectorAll('[data-lp-section]').forEach((el) => {
       sections[el.dataset.lpSection] = el.value;
@@ -885,6 +1128,7 @@ class PedagogoV2App {
 
     return {
       ...base,
+      baseRevision,
       title: document.getElementById('lp-title')?.value?.trim() || '',
       schoolHeader: document.getElementById('lp-school')?.value?.trim() || '',
       subjectId: document.getElementById('lp-subject')?.value || null,
@@ -907,16 +1151,22 @@ class PedagogoV2App {
       this.toast('Add a Science lesson plan title first.');
       return;
     }
+    const { baseRevision, revision: _ignoredRev, ...payload } = draft;
+    const expectedRevision =
+      baseRevision ??
+      this.ctx.activeLessonBaseRevision ??
+      (payload.id ? Number(this.state.lessonPlans.find((p) => p.id === payload.id)?.revision || 0) : 0);
     const saved = await this.store.saveEntity(
       'lesson_plans',
       {
-        ...draft,
-        id: draft.id || createId('lp'),
-        templateType: draft.templateType || '7Es',
+        ...payload,
+        id: payload.id || createId('lp'),
+        templateType: payload.templateType || '7Es',
       },
-      { entityType: 'lesson_plan' },
+      { entityType: 'lesson_plan', expectedRevision },
     );
     this.ctx.activeLessonId = saved.id;
+    this.ctx.activeLessonBaseRevision = saved.revision;
     this.ctx.lessonDraft = null;
     this.toast('Demo lesson plan saved.');
     await this.reloadAndRender({ triggerSync: true });
@@ -935,6 +1185,15 @@ class PedagogoV2App {
     host.hidden = false;
 
     const panel = host.querySelector('.modal-panel');
+    const heading = panel?.querySelector?.('h1, h2, h3');
+    if (heading) {
+      if (!heading.id) heading.id = 'modal-panel-title';
+      host.setAttribute('aria-labelledby', heading.id);
+      host.removeAttribute('aria-label');
+    } else {
+      host.removeAttribute('aria-labelledby');
+      host.setAttribute('aria-label', 'Dialog');
+    }
     const getFocusable = () =>
       Array.from(
         panel.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'),
@@ -979,10 +1238,16 @@ class PedagogoV2App {
     if (!host || host.hidden) return;
     host.hidden = true;
     host.innerHTML = '';
+    host.removeAttribute('aria-labelledby');
+    host.removeAttribute('aria-label');
     if (typeof this._activeModalCleanup === 'function') {
       const fn = this._activeModalCleanup;
       this._activeModalCleanup = null;
       fn();
+    }
+    if (this._pendingBackgroundRender) {
+      this._pendingBackgroundRender = false;
+      this.renderAfterBackgroundSync({ draftsAlreadyCaptured: true });
     }
   }
 
@@ -1579,6 +1844,15 @@ class PedagogoV2App {
           <div class="prose-body">${renderRichStudyMarkdown(task.labReport?.[sec.key] || '—')}</div>
         </div>`,
     ).join('');
+    let fallbackTimer = null;
+    const cleanupPrint = () => {
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      window.removeEventListener('afterprint', cleanupPrint);
+      document.body.classList.remove('printing-modal');
+    };
     this.openModal(
       `
       <span class="pill pill-green" style="width:fit-content;">${escapeHtml(subj?.code || task.subjectCode || 'Science Lab Report')}</span>
@@ -1593,8 +1867,20 @@ class PedagogoV2App {
       </div>`,
       {
         onMount: (panel) => {
-          panel.querySelector('#btn-print-lab-now')?.addEventListener('click', () => window.print());
+          panel.querySelector('#btn-print-lab-now')?.addEventListener('click', () => {
+            cleanupPrint();
+            document.body.classList.add('printing-modal');
+            // Fallback in case afterprint never fires (some mobile browsers)
+            fallbackTimer = setTimeout(cleanupPrint, 60000);
+            window.addEventListener('afterprint', cleanupPrint, { once: true });
+            try {
+              window.print();
+            } catch {
+              cleanupPrint();
+            }
+          });
         },
+        onClose: () => cleanupPrint(),
       },
     );
   }
@@ -2051,10 +2337,14 @@ class PedagogoV2App {
                 this.closeModal();
                 this.activeView = h.view;
                 if (h.view === 'studio' && h.id) {
+                  const rev = this.state.reviewers.find((r) => r.id === h.id);
                   this.ctx.activeReviewerId = h.id;
+                  this.ctx.activeReviewerBaseRevision = rev ? Number(rev.revision || 0) : 0;
                   this.ctx.studioDraft = null;
                 } else if (h.view === 'lesson' && h.id) {
+                  const lp = this.state.lessonPlans.find((p) => p.id === h.id);
                   this.ctx.activeLessonId = h.id;
+                  this.ctx.activeLessonBaseRevision = lp ? Number(lp.revision || 0) : 0;
                   this.ctx.lessonDraft = null;
                 } else if (h.view === 'practice' && h.subjectId) {
                   this.ctx.practiceSubjectId = h.subjectId;
@@ -2193,9 +2483,17 @@ class PedagogoV2App {
             }
           });
           panel.querySelector('#btn-set-sync')?.addEventListener('click', async () => {
-            await this.sync.syncNow();
-            await this.reloadAndRender();
-            this.toast('Sync complete.');
+            const res = await this.sync.syncNow();
+            if (res?.ok) {
+              await this.refreshStateFromBackgroundSync();
+              this.toast('Sync complete.');
+            } else if (res?.offline) {
+              this.toast('Offline — edits stay saved locally until you reconnect.');
+            } else if (res?.unpaired) {
+              this.toast('Connect this laptop from The Nest Study Hub first.');
+            } else if (!res?.revoked) {
+              this.toast(res?.error || 'Sync paused — please retry.');
+            }
           });
           panel.querySelector('#btn-set-disconnect')?.addEventListener('click', async () => {
             await this.sync.disconnect();
@@ -2210,7 +2508,7 @@ class PedagogoV2App {
             if (wipeConfirmBox) wipeConfirmBox.hidden = true;
           });
           panel.querySelector('#btn-wipe-confirm')?.addEventListener('click', async () => {
-            await this.sync.disconnect();
+            await this.sync.disconnect({ wipe: true });
             await wipeBrowserData(this.store);
             this.closeModal();
             this.relock('wiped');

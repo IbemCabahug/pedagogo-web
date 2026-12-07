@@ -81,6 +81,32 @@ class MemoryDriver {
   async clear(store) {
     this.tables.get(store).clear();
   }
+  async runAtomic(stores, _mode, fn) {
+    const snaps = new Map(stores.map((s) => [s, structuredClone(this.tables.get(s))]));
+    const txApi = {
+      get: (store, id) => {
+        const val = this.tables.get(store).get(id);
+        return Promise.resolve(val ? structuredClone(val) : null);
+      },
+      put: (store, record) => {
+        this.tables.get(store).set(record.id, structuredClone(record));
+      },
+      delete: (store, id) => {
+        this.tables.get(store).delete(id);
+      },
+      clear: (store) => {
+        this.tables.get(store).clear();
+      },
+    };
+    try {
+      return await fn(txApi);
+    } catch (err) {
+      for (const [s, snap] of snaps.entries()) {
+        this.tables.set(s, snap);
+      }
+      throw err;
+    }
+  }
 }
 
 class IndexedDbDriver {
@@ -100,8 +126,29 @@ class IndexedDbDriver {
             }
           }
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB'));
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onclose = () => {
+            this.dbPromise = null;
+          };
+          db.onversionchange = () => {
+            try {
+              db.close();
+            } catch {
+              /* ignore */
+            }
+            this.dbPromise = null;
+          };
+          resolve(db);
+        };
+        req.onerror = () => {
+          this.dbPromise = null;
+          reject(req.error || new Error('Failed to open IndexedDB'));
+        };
+        req.onblocked = () => {
+          this.dbPromise = null;
+          reject(new Error('IndexedDB open blocked by another tab'));
+        };
       });
     }
     return this.dbPromise;
@@ -110,7 +157,14 @@ class IndexedDbDriver {
   async run(store, mode, fn) {
     const db = await this.open();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(store, mode);
+      let tx;
+      try {
+        tx = db.transaction(store, mode);
+      } catch (err) {
+        this.dbPromise = null;
+        reject(err);
+        return;
+      }
       const os = tx.objectStore(store);
       let out;
       try {
@@ -128,6 +182,62 @@ class IndexedDbDriver {
       tx.oncomplete = () => resolve(out);
       tx.onerror = () => reject(tx.error || new Error(`IndexedDB ${store} error`));
       tx.onabort = () => reject(tx.error || new Error(`IndexedDB ${store} aborted`));
+    });
+  }
+
+  async runAtomic(stores, mode, fn) {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      let tx;
+      try {
+        tx = db.transaction(stores, mode);
+      } catch (err) {
+        this.dbPromise = null;
+        reject(err);
+        return;
+      }
+      let resultValue;
+      const txApi = {
+        get: (store, id) =>
+          new Promise((res, rej) => {
+            const req = tx.objectStore(store).get(id);
+            req.onsuccess = () => res(req.result || null);
+            req.onerror = () => rej(req.error);
+          }),
+        put: (store, record) => {
+          tx.objectStore(store).put(record);
+        },
+        delete: (store, id) => {
+          tx.objectStore(store).delete(id);
+        },
+        clear: (store) => {
+          tx.objectStore(store).clear();
+        },
+      };
+      try {
+        Promise.resolve(fn(txApi))
+          .then((val) => {
+            resultValue = val;
+          })
+          .catch((err) => {
+            try {
+              tx.abort();
+            } catch {
+              /* already aborted */
+            }
+            reject(err);
+          });
+      } catch (err) {
+        try {
+          tx.abort();
+        } catch {
+          /* already aborted */
+        }
+        reject(err);
+      }
+      tx.oncomplete = () => resolve(resultValue);
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB atomic transaction error'));
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB atomic transaction aborted'));
     });
   }
 
@@ -278,17 +388,77 @@ export class PedagogoIdbStore {
     };
   }
 
+  async getSyncMeta() {
+    const syncMeta = await this.driver.get('sync_meta', 'state');
+    return (
+      syncMeta || {
+        id: 'state',
+        lastSeq: 0,
+        lastSyncedAt: null,
+        pairedAt: null,
+        pairedLabel: null,
+        lastVerifiedAt: null,
+        offlineGraceUntil: null,
+        lastBackupAt: null,
+      }
+    );
+  }
+
+  async getProfile() {
+    const profile = await this.driver.get('profile', 'current');
+    return { ...createDefaultProfile(), ...(profile || {}) };
+  }
+
+  async getOutbox() {
+    const outbox = await this.driver.getAll('outbox');
+    return outbox.sort((a, b) => (a.enqueuedAtMs || 0) - (b.enqueuedAtMs || 0));
+  }
+
   /**
    * Wipe all 8 IndexedDB object stores on this browser (used on shared-PC wipe or server revocation).
    */
   async clearAllData() {
+    if (typeof this.driver.runAtomic === 'function') {
+      await this.driver.runAtomic(STORE_NAMES, 'readwrite', (tx) => {
+        for (const name of STORE_NAMES) tx.clear(name);
+      });
+      return;
+    }
     for (const name of STORE_NAMES) {
       await this.driver.clear(name);
     }
   }
 
-  async saveEntity(store, record, { queueSync = true, entityType = null } = {}) {
+  async saveEntity(store, record, { queueSync = true, entityType = null, expectedRevision } = {}) {
     const now = new Date().toISOString();
+    const shouldQueue = Boolean(queueSync && entityType);
+    const stores = shouldQueue && store !== 'outbox' ? [store, 'outbox'] : [store];
+    const exec = async (tx) => {
+      const existing = await tx.get(store, record.id);
+      const next = {
+        ...existing,
+        ...record,
+        revision: Math.max(1, Number(record.revision ?? (existing?.revision || 0) + 1)),
+        updatedAt: record.updatedAt || now,
+      };
+      tx.put(store, next);
+      if (shouldQueue) {
+        tx.put('outbox', {
+          id: createId('mut'),
+          clientMutationId: createId('cmut'),
+          entityType,
+          entityId: next.id,
+          op: next.deletedAt ? 'delete' : 'upsert',
+          expectedRevision: (expectedRevision === undefined ? existing?.revision || 0 : expectedRevision) || 0,
+          payload: next,
+          enqueuedAtMs: Date.now(),
+        });
+      }
+      return next;
+    };
+    if (typeof this.driver.runAtomic === 'function') {
+      return this.driver.runAtomic(stores, 'readwrite', exec);
+    }
     const existing = await this.driver.get(store, record.id);
     const next = {
       ...existing,
@@ -297,13 +467,12 @@ export class PedagogoIdbStore {
       updatedAt: record.updatedAt || now,
     };
     await this.driver.put(store, next);
-
-    if (queueSync && entityType) {
+    if (shouldQueue) {
       await this.enqueueMutation({
         entityType,
         entityId: next.id,
         op: next.deletedAt ? 'delete' : 'upsert',
-        expectedRevision: existing?.revision || 0,
+        expectedRevision: expectedRevision === undefined ? existing?.revision || 0 : expectedRevision,
         payload: next,
       });
     }
@@ -311,6 +480,36 @@ export class PedagogoIdbStore {
   }
 
   async softDeleteEntity(store, id, { queueSync = true, entityType = null } = {}) {
+    const shouldQueue = Boolean(queueSync && entityType);
+    const stores = shouldQueue && store !== 'outbox' ? [store, 'outbox'] : [store];
+    const exec = async (tx) => {
+      const existing = await tx.get(store, id);
+      if (!existing) return null;
+      const now = new Date().toISOString();
+      const deleted = {
+        ...existing,
+        deletedAt: now,
+        revision: (existing.revision || 1) + 1,
+        updatedAt: now,
+      };
+      tx.put(store, deleted);
+      if (shouldQueue) {
+        tx.put('outbox', {
+          id: createId('mut'),
+          clientMutationId: createId('cmut'),
+          entityType,
+          entityId: id,
+          op: 'delete',
+          expectedRevision: existing.revision || 1,
+          payload: deleted,
+          enqueuedAtMs: Date.now(),
+        });
+      }
+      return deleted;
+    };
+    if (typeof this.driver.runAtomic === 'function') {
+      return this.driver.runAtomic(stores, 'readwrite', exec);
+    }
     const existing = await this.driver.get(store, id);
     if (!existing) return null;
     const deleted = {
@@ -320,7 +519,7 @@ export class PedagogoIdbStore {
       updatedAt: new Date().toISOString(),
     };
     await this.driver.put(store, deleted);
-    if (queueSync && entityType) {
+    if (shouldQueue) {
       await this.enqueueMutation({
         entityType,
         entityId: id,
@@ -352,6 +551,14 @@ export class PedagogoIdbStore {
   }
 
   async saveSyncMeta(patch) {
+    if (typeof this.driver.runAtomic === 'function') {
+      return this.driver.runAtomic(['sync_meta'], 'readwrite', async (tx) => {
+        const cur = (await tx.get('sync_meta', 'state')) || { id: 'state', lastSeq: 0 };
+        const next = { ...cur, ...patch, id: 'state' };
+        tx.put('sync_meta', next);
+        return next;
+      });
+    }
     const cur = (await this.driver.get('sync_meta', 'state')) || { id: 'state', lastSeq: 0 };
     const next = { ...cur, ...patch, id: 'state' };
     await this.driver.put('sync_meta', next);
@@ -376,17 +583,53 @@ export class PedagogoIdbStore {
     if (!snapshot || snapshot.schemaVersion !== 2) {
       throw new Error('Invalid V2 backup snapshot.');
     }
-    const stores = ['profile', 'subjects', 'reviewers', 'study_items', 'lesson_plans', 'tasks'];
-    for (const s of stores) await this.driver.clear(s);
+    if (
+      snapshot.profile != null &&
+      (typeof snapshot.profile !== 'object' || Array.isArray(snapshot.profile))
+    ) {
+      throw new Error('Invalid backup snapshot: profile must be an object.');
+    }
+    const validateList = (list, label) => {
+      if (list === undefined || list === null) return [];
+      if (!Array.isArray(list)) throw new Error(`Invalid backup snapshot: ${label} must be an array.`);
+      for (const item of list) {
+        if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !item.id.trim()) {
+          throw new Error(`Invalid backup snapshot: ${label} contains a record without a valid id.`);
+        }
+      }
+      return list;
+    };
+    const subjects = validateList(snapshot.subjects, 'subjects');
+    const reviewers = validateList(snapshot.reviewers, 'reviewers');
+    const studyItems = validateList(snapshot.studyItems, 'studyItems');
+    const lessonPlans = validateList(snapshot.lessonPlans, 'lessonPlans');
+    const tasks = validateList(snapshot.tasks, 'tasks');
+    const profileRecord = { ...createDefaultProfile(), ...(snapshot.profile || {}), id: 'current' };
+    const nowIso = new Date().toISOString();
 
-    await this.driver.put('profile', { ...createDefaultProfile(), ...(snapshot.profile || {}), id: 'current' });
-    for (const s of snapshot.subjects || []) await this.driver.put('subjects', s);
-    for (const r of snapshot.reviewers || []) await this.driver.put('reviewers', r);
-    for (const i of snapshot.studyItems || []) await this.driver.put('study_items', i);
-    for (const p of snapshot.lessonPlans || []) await this.driver.put('lesson_plans', p);
-    for (const t of snapshot.tasks || []) await this.driver.put('tasks', t);
-
-    await this.saveSyncMeta({ lastRestoredAt: new Date().toISOString() });
+    const stores = ['profile', 'subjects', 'reviewers', 'study_items', 'lesson_plans', 'tasks', 'outbox'];
+    if (typeof this.driver.runAtomic === 'function') {
+      await this.driver.runAtomic([...stores, 'sync_meta'], 'readwrite', async (tx) => {
+        for (const s of stores) tx.clear(s);
+        tx.put('profile', profileRecord);
+        for (const s of subjects) tx.put('subjects', s);
+        for (const r of reviewers) tx.put('reviewers', r);
+        for (const i of studyItems) tx.put('study_items', i);
+        for (const p of lessonPlans) tx.put('lesson_plans', p);
+        for (const t of tasks) tx.put('tasks', t);
+        const curMeta = (await tx.get('sync_meta', 'state')) || { id: 'state', lastSeq: 0 };
+        tx.put('sync_meta', { ...curMeta, lastRestoredAt: nowIso, id: 'state' });
+      });
+    } else {
+      for (const s of stores) await this.driver.clear(s);
+      await this.driver.put('profile', profileRecord);
+      for (const s of subjects) await this.driver.put('subjects', s);
+      for (const r of reviewers) await this.driver.put('reviewers', r);
+      for (const i of studyItems) await this.driver.put('study_items', i);
+      for (const p of lessonPlans) await this.driver.put('lesson_plans', p);
+      for (const t of tasks) await this.driver.put('tasks', t);
+      await this.saveSyncMeta({ lastRestoredAt: nowIso });
+    }
     return this.loadAll();
   }
 }

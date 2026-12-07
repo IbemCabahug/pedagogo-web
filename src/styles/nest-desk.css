@@ -673,17 +673,79 @@ input[type="checkbox"] {
   .workspace-content { padding: 16px; }
 }
 
+/* Handheld notice — calm bottom card (injected by device-notice.js) */
+.device-notice-banner {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  z-index: 90;
+  max-width: 520px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 18px;
+  background: var(--nest-surface);
+  color: var(--nest-text);
+  border: 1px solid var(--nest-border);
+  border-top: 3px solid var(--study-accent);
+  border-radius: var(--radius-card);
+  box-shadow: 0 10px 30px rgba(20, 18, 14, 0.14);
+  opacity: 0;
+  transform: translateY(16px);
+  transition: opacity 0.28s ease, transform 0.28s ease;
+}
+.device-notice-banner.device-notice-visible { opacity: 1; transform: translateY(0); }
+.device-notice-banner.device-notice-hiding { opacity: 0; transform: translateY(16px); pointer-events: none; }
+.device-notice-title { font-family: var(--font-serif); font-weight: 700; font-size: 1.02rem; }
+.device-notice-body { margin: 0; color: var(--nest-muted); font-size: 0.9rem; line-height: 1.55; }
+.device-notice-soon { color: var(--nest-muted); font-size: 0.85rem; line-height: 1.5; flex: 1 1 100%; }
+.device-notice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
+.device-notice-btn {
+  min-height: 44px;
+  padding: 0 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-md);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.device-notice-btn-primary { background: var(--study-accent); color: var(--study-on-accent); border: none; border-bottom: 3px solid var(--study-accent-lip); }
+.device-notice-btn-quiet { background: transparent; color: var(--nest-text); border: 1px solid var(--nest-border); }
+.device-notice-btn:focus-visible { outline: 2px solid var(--study-accent); outline-offset: 2px; }
+
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
+  .device-notice-banner { transform: none; }
 }
 
 /* Clean Print / Save-as-PDF for Demo Lesson Planner & Reviewers */
 @media print {
-  .sidebar, .topbar, .no-print, .toast-host, .modal-backdrop { display: none !important; }
+  .sidebar, .topbar, .no-print, .toast-host, .modal-backdrop, .device-notice-banner { display: none !important; }
   .app-shell { display: block; }
   .workspace-content { max-width: 100%; padding: 0; }
   .card { border: 1px solid #cbd5e1; break-inside: avoid; }
   body { background: #ffffff; color: #111827; }
+
+  /* Modal print (Lab Report): print only the open modal, full width */
+  body.printing-modal .app-shell { display: none !important; }
+  body.printing-modal .modal-backdrop:not([hidden]),
+  body.printing-modal .modal-panel {
+    display: block !important;
+    position: static;
+    inset: auto;
+    background: none;
+    padding: 0;
+    max-width: 100%;
+    max-height: none;
+    overflow: visible;
+    border: none;
+  }
 }
 
 /* Public Showcase & Nest Private Gate */
