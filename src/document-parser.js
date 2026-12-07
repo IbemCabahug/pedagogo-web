@@ -77,6 +77,8 @@ function decodeXmlEntities(str) {
     .replace(/&apos;/g, "'");
 }
 
+export const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024; // 25 MiB mobile safety cap
+
 export class DocumentParser {
   /**
    * Parse an uploaded File object and return structured, source-referenced text
@@ -87,12 +89,22 @@ export class DocumentParser {
       throw this.friendlyError('Please choose a document file to open.');
     }
     const filename = file.name;
+    if (typeof file.size === 'number' && file.size > MAX_DOCUMENT_BYTES) {
+      throw this.friendlyError(
+        `"${filename}" is larger than 25 MB. Split large PDFs or slide decks before opening on mobile or laptop.`,
+      );
+    }
     const extension = filename.includes('.') ? filename.split('.').pop().toLowerCase() : '';
     const sourceFile = typeof File !== 'undefined' && file instanceof File ? file : null;
     const arrayBuffer = await file.arrayBuffer();
 
     if (!arrayBuffer || arrayBuffer.byteLength === 0) {
       throw this.friendlyError(`"${filename}" appears to be empty (0 bytes). Check the file and try again.`);
+    }
+    if (arrayBuffer.byteLength > MAX_DOCUMENT_BYTES) {
+      throw this.friendlyError(
+        `"${filename}" is larger than 25 MB. Split large PDFs or slide decks before opening on mobile or laptop.`,
+      );
     }
 
     switch (extension) {
@@ -129,14 +141,15 @@ export class DocumentParser {
    * and honest detection of scanned pages and image-based equations/figures.
    */
   static async parsePdf(arrayBuffer, filename) {
+    let pdf = null;
     try {
       const pdfjsLib = await getPdfJs();
-      const pdfBytes = new Uint8Array(arrayBuffer.slice(0));
+      const pdfBytes = arrayBuffer instanceof Uint8Array ? arrayBuffer : new Uint8Array(arrayBuffer);
       const loadingTask = pdfjsLib.getDocument({
         data: pdfBytes,
         useSystemFonts: true,
       });
-      const pdf = await loadingTask.promise;
+      pdf = await loadingTask.promise;
       const numPages = pdf.numPages;
       const pageTexts = [];
       const pageImageCounts = [];
@@ -149,24 +162,38 @@ export class DocumentParser {
       );
 
       for (let i = 1; i <= numPages; i++) {
-        const page = await pdf.getPage(i);
-        const textContent = await page.getTextContent();
-        const viewport = page.getViewport({ scale: 1.0 });
-        pageTexts.push(this.extractPageTextSpatially(textContent.items, viewport).trim());
+        let page = null;
+        try {
+          page = await pdf.getPage(i);
+          const textContent = await page.getTextContent();
+          const viewport = page.getViewport({ scale: 1.0 });
+          pageTexts.push(this.extractPageTextSpatially(textContent.items, viewport).trim());
 
-        let imgCount = 0;
-        if (imageOps.size > 0 && typeof page.getOperatorList === 'function') {
-          try {
-            const opList = await page.getOperatorList();
-            const fns = opList?.fnArray || [];
-            for (let k = 0; k < fns.length; k++) {
-              if (imageOps.has(fns[k])) imgCount++;
+          let imgCount = 0;
+          if (imageOps.size > 0 && typeof page.getOperatorList === 'function') {
+            try {
+              const opList = await page.getOperatorList();
+              const fns = opList?.fnArray || [];
+              for (let k = 0; k < fns.length; k++) {
+                if (imageOps.has(fns[k])) imgCount++;
+              }
+            } catch {
+              // Non-fatal: continue with text-based heuristics.
             }
+          }
+          pageImageCounts.push(imgCount);
+        } finally {
+          try {
+            page?.cleanup?.();
           } catch {
-            // Non-fatal: continue with text-based heuristics.
+            // Ignore cleanup failure
           }
         }
-        pageImageCounts.push(imgCount);
+        if (typeof globalThis.scheduler?.yield === 'function') {
+          await globalThis.scheduler.yield();
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
       }
 
       const assessment = this.assessPdfPages(pageTexts, numPages);
@@ -255,6 +282,19 @@ export class DocumentParser {
     } catch (err) {
       console.error('PDF parsing error:', err);
       throw this.friendlyParseError(err, filename);
+    } finally {
+      if (pdf) {
+        try {
+          await pdf.cleanup?.(false);
+        } catch {
+          // Ignore PDF cleanup error
+        }
+        try {
+          await pdf.destroy?.();
+        } catch {
+          // Ignore PDF destroy error
+        }
+      }
     }
   }
 
@@ -433,8 +473,7 @@ export class DocumentParser {
   static async parseDocx(arrayBuffer, filename) {
     try {
       const mammoth = await getMammoth();
-      const cloned = arrayBuffer.slice(0);
-      const htmlResult = await mammoth.convertToHtml({ arrayBuffer: cloned });
+      const htmlResult = await mammoth.convertToHtml({ arrayBuffer });
       const html = htmlResult.value || '';
       const formattedHtml = html;
 
@@ -443,7 +482,7 @@ export class DocumentParser {
       let imageCount = 0;
       try {
         const JSZip = await getJSZip();
-        const zip = await JSZip.loadAsync(arrayBuffer.slice(0));
+        const zip = await JSZip.loadAsync(arrayBuffer);
         if (zip.files['word/document.xml']) {
           const docXml = await zip.files['word/document.xml'].async('string');
           officeMath = extractOfficeMathFromXml(docXml);
@@ -516,7 +555,7 @@ export class DocumentParser {
       }
 
       if (units.length === 0) {
-        const rawResult = await mammoth.extractRawText({ arrayBuffer: arrayBuffer.slice(0) });
+        const rawResult = await mammoth.extractRawText({ arrayBuffer });
         const rawText = (rawResult.value || '').trim();
         const paragraphs = rawText.split(/\n\s*\n/).filter((p) => p.trim().length > 0);
         paragraphs.forEach((para, idx) => {
@@ -575,7 +614,7 @@ export class DocumentParser {
   static async parsePptx(arrayBuffer, filename) {
     try {
       const JSZip = await getJSZip();
-      const zip = await JSZip.loadAsync(arrayBuffer.slice(0));
+      const zip = await JSZip.loadAsync(arrayBuffer);
 
       const slideEntries = Object.keys(zip.files).filter((name) =>
         /^ppt\/slides\/slide\d+\.xml$/i.test(name),

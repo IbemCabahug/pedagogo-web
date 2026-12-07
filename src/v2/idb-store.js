@@ -35,6 +35,17 @@ export function createId(prefix = 'id') {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+export function stripRetiredProfileFields(record) {
+  if (!record || typeof record !== 'object') return record;
+  if (!('shareScheduleWithPartner' in record) && !('scheduleShareConsentedAt' in record)) {
+    return record;
+  }
+  const next = { ...record };
+  delete next.shareScheduleWithPartner;
+  delete next.scheduleShareConsentedAt;
+  return next;
+}
+
 export function createDefaultProfile() {
   return {
     id: 'current',
@@ -47,9 +58,6 @@ export function createDefaultProfile() {
     dailyStudyCapMins: 120,
     quietHoursStart: '22:00',
     quietHoursEnd: '07:00',
-    // IMP-01 explicit consent correction: NEVER enabled without explicit user consent
-    shareScheduleWithPartner: false,
-    scheduleShareConsentedAt: null,
     themeMode: 'auto', // 'auto' | 'light' | 'dark'
     onboardingCompleted: false,
     lightDayDate: null,
@@ -57,6 +65,28 @@ export function createDefaultProfile() {
     cheerNote: null,
     revision: 1,
     updatedAt: new Date().toISOString(),
+  };
+}
+
+export function createDefaultSyncMeta() {
+  return {
+    id: 'state',
+    lastSeq: 0,
+    lastSyncedAt: null,
+    pairedAt: null,
+    pairedLabel: null,
+    lastVerifiedAt: null,
+    offlineGraceUntil: null,
+    lastBackupAt: null,
+    webSessionId: null,
+    role: null,
+    identityKey: null,
+    actorUserId: null,
+    actorLabel: null,
+    workspaceOwnerUserId: null,
+    workspaceOwnerLabel: null,
+    localThemeMode: 'auto',
+    cheerNote: null,
   };
 }
 
@@ -275,16 +305,7 @@ export class PedagogoIdbStore {
     }
     const meta = await this.driver.get('sync_meta', 'state');
     if (!meta) {
-      await this.driver.put('sync_meta', {
-        id: 'state',
-        lastSeq: 0,
-        lastSyncedAt: null,
-        pairedAt: null,
-        pairedLabel: null,
-        lastVerifiedAt: null,
-        offlineGraceUntil: null,
-        lastBackupAt: null,
-      });
+      await this.driver.put('sync_meta', createDefaultSyncMeta());
     }
     return this.loadAll();
   }
@@ -368,45 +389,25 @@ export class PedagogoIdbStore {
       ]);
 
     return {
-      profile: { ...createDefaultProfile(), ...(profile || {}) },
+      profile: stripRetiredProfileFields({ ...createDefaultProfile(), ...stripRetiredProfileFields(profile || {}) }),
       subjects: subjects.filter((s) => !s.deletedAt),
       reviewers: reviewers.filter((r) => !r.deletedAt),
       studyItems: studyItems.filter((i) => !i.deletedAt),
       lessonPlans: lessonPlans.filter((p) => !p.deletedAt),
       tasks: tasks.filter((t) => !t.deletedAt),
       outbox: outbox.sort((a, b) => (a.enqueuedAtMs || 0) - (b.enqueuedAtMs || 0)),
-      syncMeta: syncMeta || {
-        id: 'state',
-        lastSeq: 0,
-        lastSyncedAt: null,
-        pairedAt: null,
-        pairedLabel: null,
-        lastVerifiedAt: null,
-        offlineGraceUntil: null,
-        lastBackupAt: null,
-      },
+      syncMeta: { ...createDefaultSyncMeta(), ...(syncMeta || {}), id: 'state' },
     };
   }
 
   async getSyncMeta() {
     const syncMeta = await this.driver.get('sync_meta', 'state');
-    return (
-      syncMeta || {
-        id: 'state',
-        lastSeq: 0,
-        lastSyncedAt: null,
-        pairedAt: null,
-        pairedLabel: null,
-        lastVerifiedAt: null,
-        offlineGraceUntil: null,
-        lastBackupAt: null,
-      }
-    );
+    return { ...createDefaultSyncMeta(), ...(syncMeta || {}), id: 'state' };
   }
 
   async getProfile() {
     const profile = await this.driver.get('profile', 'current');
-    return { ...createDefaultProfile(), ...(profile || {}) };
+    return stripRetiredProfileFields({ ...createDefaultProfile(), ...stripRetiredProfileFields(profile || {}) });
   }
 
   async getOutbox() {
@@ -429,18 +430,60 @@ export class PedagogoIdbStore {
     }
   }
 
+  /**
+   * Atomically clears workspace entities + outbox, restores a fresh default profile,
+   * and writes nextSyncMetaPatch with lastSeq reset to 0 (used on actor/workspace switch
+   * and legacy outbox recovery).
+   */
+  async clearWorkspaceData(nextSyncMetaPatch = {}) {
+    const workspaceStores = [
+      'profile',
+      'subjects',
+      'reviewers',
+      'study_items',
+      'lesson_plans',
+      'tasks',
+      'outbox',
+    ];
+    const freshProfile = createDefaultProfile();
+    const nextMeta = {
+      ...createDefaultSyncMeta(),
+      ...nextSyncMetaPatch,
+      id: 'state',
+      lastSeq: 0,
+      lastSyncedAt: null,
+    };
+    if (typeof this.driver.runAtomic === 'function') {
+      await this.driver.runAtomic([...workspaceStores, 'sync_meta'], 'readwrite', (tx) => {
+        for (const name of workspaceStores) tx.clear(name);
+        tx.put('profile', freshProfile);
+        tx.put('sync_meta', nextMeta);
+      });
+      return nextMeta;
+    }
+    for (const name of workspaceStores) {
+      await this.driver.clear(name);
+    }
+    await this.driver.put('profile', freshProfile);
+    await this.driver.put('sync_meta', nextMeta);
+    return nextMeta;
+  }
+
   async saveEntity(store, record, { queueSync = true, entityType = null, expectedRevision } = {}) {
     const now = new Date().toISOString();
     const shouldQueue = Boolean(queueSync && entityType);
     const stores = shouldQueue && store !== 'outbox' ? [store, 'outbox'] : [store];
+    const cleanRecord = store === 'profile' ? stripRetiredProfileFields(record) : record;
     const exec = async (tx) => {
-      const existing = await tx.get(store, record.id);
-      const next = {
-        ...existing,
-        ...record,
-        revision: Math.max(1, Number(record.revision ?? (existing?.revision || 0) + 1)),
-        updatedAt: record.updatedAt || now,
+      const existing = await tx.get(store, cleanRecord.id);
+      const baseExisting = store === 'profile' ? stripRetiredProfileFields(existing) : existing;
+      const merged = {
+        ...baseExisting,
+        ...cleanRecord,
+        revision: Math.max(1, Number(cleanRecord.revision ?? (baseExisting?.revision || 0) + 1)),
+        updatedAt: cleanRecord.updatedAt || now,
       };
+      const next = store === 'profile' ? stripRetiredProfileFields(merged) : merged;
       tx.put(store, next);
       if (shouldQueue) {
         tx.put('outbox', {
@@ -449,7 +492,7 @@ export class PedagogoIdbStore {
           entityType,
           entityId: next.id,
           op: next.deletedAt ? 'delete' : 'upsert',
-          expectedRevision: (expectedRevision === undefined ? existing?.revision || 0 : expectedRevision) || 0,
+          expectedRevision: (expectedRevision === undefined ? baseExisting?.revision || 0 : expectedRevision) || 0,
           payload: next,
           enqueuedAtMs: Date.now(),
         });
@@ -459,20 +502,22 @@ export class PedagogoIdbStore {
     if (typeof this.driver.runAtomic === 'function') {
       return this.driver.runAtomic(stores, 'readwrite', exec);
     }
-    const existing = await this.driver.get(store, record.id);
-    const next = {
-      ...existing,
-      ...record,
-      revision: Math.max(1, Number(record.revision ?? (existing?.revision || 0) + 1)),
-      updatedAt: record.updatedAt || now,
+    const existing = await this.driver.get(store, cleanRecord.id);
+    const baseExisting = store === 'profile' ? stripRetiredProfileFields(existing) : existing;
+    const merged = {
+      ...baseExisting,
+      ...cleanRecord,
+      revision: Math.max(1, Number(cleanRecord.revision ?? (baseExisting?.revision || 0) + 1)),
+      updatedAt: cleanRecord.updatedAt || now,
     };
+    const next = store === 'profile' ? stripRetiredProfileFields(merged) : merged;
     await this.driver.put(store, next);
     if (shouldQueue) {
       await this.enqueueMutation({
         entityType,
         entityId: next.id,
         op: next.deletedAt ? 'delete' : 'upsert',
-        expectedRevision: expectedRevision === undefined ? existing?.revision || 0 : expectedRevision,
+        expectedRevision: expectedRevision === undefined ? baseExisting?.revision || 0 : expectedRevision,
         payload: next,
       });
     }
@@ -604,7 +649,11 @@ export class PedagogoIdbStore {
     const studyItems = validateList(snapshot.studyItems, 'studyItems');
     const lessonPlans = validateList(snapshot.lessonPlans, 'lessonPlans');
     const tasks = validateList(snapshot.tasks, 'tasks');
-    const profileRecord = { ...createDefaultProfile(), ...(snapshot.profile || {}), id: 'current' };
+    const profileRecord = stripRetiredProfileFields({
+      ...createDefaultProfile(),
+      ...stripRetiredProfileFields(snapshot.profile || {}),
+      id: 'current',
+    });
     const nowIso = new Date().toISOString();
 
     const stores = ['profile', 'subjects', 'reviewers', 'study_items', 'lesson_plans', 'tasks', 'outbox'];

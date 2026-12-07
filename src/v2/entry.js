@@ -57,10 +57,19 @@ function attachOfflineReverification(store, sync) {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     running = true;
     try {
+      const prevMeta = await store.getSyncMeta().catch(() => null);
       const status = await sync.refreshAccessTokenWithStatus({ timeoutMs: 10_000 });
       if (status === 'OK') {
         verified = true;
         window.removeEventListener('online', recheck);
+        const nextMeta = await store.getSyncMeta().catch(() => null);
+        const switchedAccount =
+          Boolean(prevMeta?.actorUserId && nextMeta?.actorUserId && prevMeta.actorUserId !== nextMeta.actorUserId) ||
+          Boolean(prevMeta?.role && nextMeta?.role && prevMeta.role !== nextMeta.role);
+        if (switchedAccount || sync.legacyOutboxHold) {
+          window.location.reload();
+          return;
+        }
         void sync.syncNow();
       } else if (status === 'UNAUTHORIZED') {
         verified = true;

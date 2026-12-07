@@ -6,13 +6,12 @@
  */
 
 import { escapeHtml } from '../utils/sanitize.js';
-import { initDeviceNotice } from '../device-notice.js';
 import { DocumentParser } from '../document-parser.js';
 import { DocumentSummarizer } from '../document-summarizer.js';
 import { PedagogoIdbStore, SUBJECT_COLOR_PALETTE, createId } from './idb-store.js';
 import { encryptBackupPayload, decryptBackupPayload } from './crypto-backup.js';
 import { PedagogoCloudSync } from './cloud-sync.js';
-import { wipeBrowserData } from './gate-policy.js';
+import { getDeskCapabilities, wipeBrowserData } from './gate-policy.js';
 import { CalmFocusController } from './focus-audio.js';
 import {
   buildDailyFocusPlan,
@@ -112,8 +111,11 @@ class PedagogoV2App {
       await wipeBrowserData(this.store);
       this.relock('revoked');
     };
-    const handleDisconnected = () => {
-      this.relock('locked');
+    const handleDisconnected = (reason) => {
+      this.relock(reason || 'locked');
+    };
+    const handleLegacyOutboxHold = (info) => {
+      void this.openLegacyOutboxHoldModal(info);
     };
 
     if (sync) {
@@ -121,12 +123,14 @@ class PedagogoV2App {
       this.sync.onStateChange = handleStateChange;
       this.sync.onRevoked = handleRevoked;
       this.sync.onDisconnected = handleDisconnected;
+      this.sync.onLegacyOutboxHold = handleLegacyOutboxHold;
     } else {
       this.sync = new PedagogoCloudSync({
         store: this.store,
         onStateChange: handleStateChange,
         onRevoked: handleRevoked,
         onDisconnected: handleDisconnected,
+        onLegacyOutboxHold: handleLegacyOutboxHold,
       });
     }
 
@@ -162,20 +166,49 @@ class PedagogoV2App {
     };
     this._activeModalCleanup = null;
     this._syncDebounce = null;
+    this._previewTimer = null;
+    this._previewRaf = null;
     this._pendingBackgroundRender = false;
     this._globalListeners = null;
+    this._vvHandler = null;
+  }
+
+  getCapabilities() {
+    const role = this.sync?.identity?.role || this.state?.syncMeta?.role || 'main';
+    return getDeskCapabilities(role);
+  }
+
+  getActiveThemeMode() {
+    const caps = this.getCapabilities();
+    if (!caps.isMain) {
+      return this.state?.syncMeta?.localThemeMode || 'auto';
+    }
+    return this.state?.profile?.themeMode || 'auto';
+  }
+
+  setSidebarOpen(open) {
+    this.sidebarOpen = Boolean(open);
+    if (typeof document === 'undefined') return;
+    const sidebar = document.getElementById('desk-sidebar');
+    const backdrop = document.getElementById('desk-sidebar-backdrop');
+    const menuBtn = document.querySelector?.('[data-action="toggle-sidebar"]');
+    sidebar?.classList?.toggle?.('open', this.sidebarOpen);
+    backdrop?.classList?.toggle?.('open', this.sidebarOpen);
+    menuBtn?.setAttribute?.('aria-expanded', String(this.sidebarOpen));
+    document.body?.classList?.toggle?.('drawer-open', this.sidebarOpen);
   }
 
   async boot() {
     this.state = await this.store.init();
-    this.applyTheme(this.state.profile.themeMode || 'auto');
+    this.applyTheme(this.getActiveThemeMode());
     this.render();
     this.bindGlobalEvents();
     this.registerServiceWorker();
-    initDeviceNotice();
 
-    // First-run onboarding if never completed and workspace is fresh
-    if (!this.state.profile.onboardingCompleted) {
+    if (this.sync?.legacyOutboxHold) {
+      await this.openLegacyOutboxHoldModal();
+    } else if (this.getCapabilities().canShowOnboarding && !this.state.profile.onboardingCompleted) {
+      // First-run onboarding for main student if never completed
       this.openOnboardingModal();
     }
 
@@ -185,7 +218,9 @@ class PedagogoV2App {
       void this.sync
         .syncNow()
         .then(async (res) => {
-          if (res?.ok) {
+          if (res?.legacyHold) {
+            await this.openLegacyOutboxHoldModal();
+          } else if (res?.ok) {
             await this.refreshStateFromBackgroundSync();
           }
         })
@@ -206,11 +241,27 @@ class PedagogoV2App {
       clearTimeout(this._syncDebounce);
       this._syncDebounce = null;
     }
+    if (this._previewTimer) {
+      clearTimeout(this._previewTimer);
+      this._previewTimer = null;
+    }
+    if (this._previewRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._previewRaf);
+      this._previewRaf = null;
+    }
+    if (this._vvHandler && typeof window !== 'undefined' && window.visualViewport) {
+      window.visualViewport.removeEventListener('resize', this._vvHandler);
+      window.visualViewport.removeEventListener('scroll', this._vvHandler);
+      this._vvHandler = null;
+    }
     if (this._globalListeners && typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._globalListeners.onKeyDown);
       window.removeEventListener('online', this._globalListeners.onOnline);
       window.removeEventListener('offline', this._globalListeners.onOffline);
       this._globalListeners = null;
+    }
+    if (typeof document !== 'undefined') {
+      document.body?.classList?.remove?.('drawer-open', 'modal-open');
     }
     try {
       this.focusCtrl?.destroy?.();
@@ -285,7 +336,7 @@ class PedagogoV2App {
   async refreshStateFromBackgroundSync() {
     this.captureActiveEditorDrafts();
     this.state = await this.store.loadAll();
-    this.applyTheme(this.state.profile.themeMode || 'auto');
+    this.applyTheme(this.getActiveThemeMode());
     this.renderAfterBackgroundSync({ draftsAlreadyCaptured: true });
   }
 
@@ -393,6 +444,25 @@ class PedagogoV2App {
     const root = document.getElementById('pedagogo-v2-root');
     if (!root || !this.state) return;
 
+    if (this._previewTimer) {
+      clearTimeout(this._previewTimer);
+      this._previewTimer = null;
+    }
+    if (this._previewRaf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._previewRaf);
+      this._previewRaf = null;
+    }
+
+    const caps = this.getCapabilities();
+    const viewCtx = { ...this.ctx, capabilities: caps };
+    const meta = this.state.syncMeta || {};
+    const effectiveRole = this.sync?.identity?.role || meta.role || null;
+    const actorLabel = this.sync?.identity?.actorLabel || meta.actorLabel || (caps.isMain ? 'Violet' : 'Green');
+    const ownerLabel = this.sync?.identity?.workspaceOwnerLabel || meta.workspaceOwnerLabel || this.state.profile?.displayName || 'Violet';
+    const rolePillHtml = effectiveRole
+      ? `<span id="topbar-role-pill" class="pill ${caps.isMain ? 'pill-violet' : 'pill-helper'}">${escapeHtml(actorLabel)} · ${caps.isMain ? 'Main' : 'Helper'}</span>`
+      : '';
+
     const openTasks = this.state.tasks.filter((t) => !t.completed).length;
     const navHtml = NAV_ITEMS.map((item) => {
       const badge =
@@ -409,22 +479,30 @@ class PedagogoV2App {
     }).join('');
 
     let mainHtml = '';
-    if (this.activeView === 'today') mainHtml = renderTodayView(this.state, this.ctx);
+    if (this.activeView === 'today') mainHtml = renderTodayView(this.state, viewCtx);
     else if (this.activeView === 'subjects') mainHtml = renderSubjectsView(this.state);
-    else if (this.activeView === 'tasks') mainHtml = renderTasksView(this.state, this.ctx);
-    else if (this.activeView === 'studio') mainHtml = renderStudioView(this.state, this.ctx);
-    else if (this.activeView === 'practice') mainHtml = renderPracticeView(this.state, this.ctx);
-    else if (this.activeView === 'lesson') mainHtml = renderLessonView(this.state, this.ctx);
+    else if (this.activeView === 'tasks') mainHtml = renderTasksView(this.state, viewCtx);
+    else if (this.activeView === 'studio') mainHtml = renderStudioView(this.state, viewCtx);
+    else if (this.activeView === 'practice') mainHtml = renderPracticeView(this.state, viewCtx);
+    else if (this.activeView === 'lesson') mainHtml = renderLessonView(this.state, viewCtx);
+
+    const subText = caps.isMain
+      ? this.degreeLabel(this.state.profile.degreeTrack)
+      : `Helping on ${ownerLabel}'s Desk`;
 
     root.innerHTML = `
       <div class="app-shell">
-        <aside class="sidebar ${this.sidebarOpen ? 'open' : ''}" aria-label="Primary navigation">
+        <div id="desk-sidebar-backdrop" class="sidebar-backdrop ${this.sidebarOpen ? 'open' : ''}" aria-hidden="true"></div>
+        <aside id="desk-sidebar" class="sidebar ${this.sidebarOpen ? 'open' : ''}" aria-label="Primary navigation">
           <div class="brand-block">
-            <div class="brand-wordmark">
-              <span class="brand-dot" aria-hidden="true"></span>
-              <span>Pedagogo Desk</span>
+            <div class="row-between">
+              <div class="brand-wordmark">
+                <span class="brand-dot" aria-hidden="true"></span>
+                <span>Pedagogo Desk</span>
+              </div>
+              <button type="button" class="btn btn-sm mobile-drawer-close" data-action="close-sidebar" aria-label="Close menu">Close</button>
             </div>
-            <div class="brand-sub">${escapeHtml(this.degreeLabel(this.state.profile.degreeTrack))}</div>
+            <div class="brand-sub">${escapeHtml(subText)}</div>
           </div>
 
           <nav class="nav-list">${navHtml}</nav>
@@ -433,18 +511,19 @@ class PedagogoV2App {
             <button type="button" class="btn btn-soft btn-sm" data-action="open-science-ref">Science Reference</button>
             <button type="button" class="btn btn-sm" data-action="open-search-modal">Search (Ctrl+K)</button>
             <button type="button" class="btn btn-sm" data-action="open-focus-modal">Focus Session</button>
-            <button type="button" class="btn btn-sm" data-action="open-settings-modal">Sync, Backup &amp; Settings</button>
+            <button type="button" class="btn btn-sm" data-action="open-settings-modal">${caps.canManageBackup ? 'Sync, Backup &amp; Settings' : 'Sync &amp; Settings'}</button>
           </div>
         </aside>
 
         <div class="main-stage">
           <header class="topbar">
             <div class="topbar-left">
-              <button type="button" class="btn btn-sm mobile-menu-btn" data-action="toggle-sidebar" aria-label="Toggle menu">Menu</button>
-              <button type="button" id="topbar-sync-pill" class="pill" data-action="open-settings-modal" style="border:none;cursor:pointer;" title="Sync status and Nest pairing">
+              <button type="button" class="btn btn-sm mobile-menu-btn" data-action="toggle-sidebar" aria-label="Toggle menu" aria-expanded="${this.sidebarOpen}">Menu</button>
+              <button type="button" id="topbar-sync-pill" class="pill topbar-pill-btn" data-action="open-settings-modal" title="Sync status and Nest pairing">
                 <span class="sync-dot ${this.syncStatus.status === 'offline' ? 'offline' : this.syncStatus.status === 'paused' ? 'paused' : ''}"></span>
                 <span>${escapeHtml(this.syncStatus.message)}</span>
               </button>
+              ${rolePillHtml}
             </div>
             <div class="topbar-right">
               <button type="button" class="btn btn-soft btn-sm" data-action="sync-now">Sync</button>
@@ -479,8 +558,7 @@ class PedagogoV2App {
       } else if (e.key === 'Escape') {
         this.closeModal();
         if (this.sidebarOpen) {
-          this.sidebarOpen = false;
-          this.render();
+          this.setSidebarOpen(false);
         }
       }
     };
@@ -490,21 +568,81 @@ class PedagogoV2App {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+
+    if (typeof window !== 'undefined' && window.visualViewport) {
+      const updateVv = () => {
+        const vv = window.visualViewport;
+        if (!vv || !document?.documentElement?.style?.setProperty) return;
+        document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+        const kbInset = Math.max(0, Math.round((window.innerHeight || vv.height) - vv.height - (vv.offsetTop || 0)));
+        document.documentElement.style.setProperty('--kb-inset', `${kbInset}px`);
+      };
+      this._vvHandler = updateVv;
+      updateVv();
+      window.visualViewport.addEventListener('resize', updateVv);
+      window.visualViewport.addEventListener('scroll', updateVv);
+    }
   }
 
   bindViewEvents() {
     const root = document.getElementById('pedagogo-v2-root');
     if (!root) return;
 
+    const backdrop = typeof document !== 'undefined' ? document.getElementById('desk-sidebar-backdrop') : null;
+    if (backdrop) {
+      backdrop.addEventListener('click', () => this.setSidebarOpen(false));
+    }
+
     // Navigation buttons
     root.querySelectorAll('[data-nav]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.activeView = btn.dataset.nav;
-        this.sidebarOpen = false;
+        this.setSidebarOpen(false);
         this.render();
-        if (typeof window !== 'undefined') window.scrollTo(0, 0);
+        if (typeof window !== 'undefined') window.scrollTo?.(0, 0);
       });
     });
+
+    // Helper inline Cheer Note composer (updates cheer-card in place without full re-render or profile outbox)
+    const cheerForm = typeof document !== 'undefined' ? document.getElementById('form-cheer-note') : null;
+    const cheerInput = typeof document !== 'undefined' ? document.getElementById('cheer-note-input') : null;
+    if (cheerInput) {
+      cheerInput.addEventListener('input', () => {
+        const countEl = root.querySelector?.('[data-cheer-count]');
+        if (countEl) countEl.textContent = `${cheerInput.value.length}/280`;
+      });
+    }
+    if (cheerForm && cheerInput) {
+      cheerForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const statusEl = root.querySelector?.('[data-cheer-status]');
+        const updatedEl = root.querySelector?.('[data-cheer-updated]');
+        const submitBtn = typeof document !== 'undefined' ? document.getElementById('btn-send-cheer') : null;
+        if (!cheerInput.value.trim()) {
+          if (statusEl) statusEl.textContent = 'Write a short note first (1 to 280 chars).';
+          cheerInput.focus?.();
+          return;
+        }
+        if (submitBtn) submitBtn.disabled = true;
+        if (statusEl) statusEl.textContent = 'Sending...';
+        try {
+          const saved = await this.sync.sendCheerNote(cheerInput.value);
+          this.state = await this.store.loadAll();
+          if (statusEl) statusEl.textContent = 'Sent!';
+          if (updatedEl) {
+            updatedEl.textContent = saved?.updatedAt
+              ? `Saved ${new Date(saved.updatedAt).toLocaleDateString()}`
+              : 'One-way encouragement';
+          }
+          this.toast('Cheer note sent!');
+        } catch (err) {
+          if (statusEl) statusEl.textContent = err?.message || 'Could not send while offline';
+          this.toast(err?.message || 'Could not send cheer note.');
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+        }
+      });
+    }
 
     // Studio file input & dropzone
     const dropzone = document.getElementById('studio-dropzone');
@@ -541,12 +679,27 @@ class PedagogoV2App {
       });
     }
 
-    // Studio live preview & symbol toolbar
+    // Studio live preview (debounced 150ms + rAF for <=200ms INP smoothness on mobile) & symbol toolbar
     const revTextarea = document.getElementById('studio-rev-markdown');
     const revPreview = document.getElementById('studio-live-preview');
     if (revTextarea && revPreview) {
       revTextarea.addEventListener('input', () => {
-        revPreview.innerHTML = renderRichStudyMarkdown(revTextarea.value);
+        if (this._previewTimer) clearTimeout(this._previewTimer);
+        this._previewTimer = setTimeout(() => {
+          this._previewTimer = null;
+          const flush = () => {
+            this._previewRaf = null;
+            revPreview.innerHTML = renderRichStudyMarkdown(revTextarea.value);
+          };
+          if (typeof requestAnimationFrame === 'function') {
+            if (this._previewRaf && typeof cancelAnimationFrame === 'function') {
+              cancelAnimationFrame(this._previewRaf);
+            }
+            this._previewRaf = requestAnimationFrame(flush);
+          } else {
+            flush();
+          }
+        }, 150);
       });
     }
     root.querySelectorAll('[data-insert-symbol]').forEach((btn) => {
@@ -609,23 +762,35 @@ class PedagogoV2App {
   }
 
   async handleAction(action, data) {
+    const caps = this.getCapabilities();
     switch (action) {
       case 'toggle-sidebar':
-        this.sidebarOpen = !this.sidebarOpen;
-        this.render();
+        this.setSidebarOpen(!this.sidebarOpen);
+        break;
+
+      case 'close-sidebar':
+        this.setSidebarOpen(false);
         break;
 
       case 'toggle-theme': {
-        const next = this.state.profile.themeMode === 'dark' ? 'light' : 'dark';
-        await this.store.saveEntity('profile', { ...this.state.profile, themeMode: next }, { entityType: 'profile' });
-        this.applyTheme(next);
-        await this.reloadAndRender({ triggerSync: true });
+        const next = this.getActiveThemeMode() === 'dark' ? 'light' : 'dark';
+        if (caps.canEditProfile) {
+          await this.store.saveEntity('profile', { ...this.state.profile, themeMode: next }, { entityType: 'profile' });
+          this.applyTheme(next);
+          await this.reloadAndRender({ triggerSync: true });
+        } else {
+          await this.store.saveSyncMeta({ localThemeMode: next });
+          this.state = await this.store.loadAll();
+          this.applyTheme(next);
+        }
         break;
       }
 
       case 'sync-now': {
         const res = await this.sync.syncNow();
-        if (res?.ok) {
+        if (res?.legacyHold) {
+          await this.openLegacyOutboxHoldModal();
+        } else if (res?.ok) {
           this.toast('Synced cleanly with The Nest.');
           await this.refreshStateFromBackgroundSync();
         } else if (res?.unpaired) {
@@ -635,6 +800,10 @@ class PedagogoV2App {
       }
 
       case 'toggle-light-day': {
+        if (!caps.canToggleLightDay) {
+          this.toast('Light day is reserved for the main student.');
+          return;
+        }
         const todayIso = isoDateOnly(new Date());
         const nextDate = this.state.profile.lightDayDate === todayIso ? null : todayIso;
         await this.store.saveEntity('profile', { ...this.state.profile, lightDayDate: nextDate }, { entityType: 'profile' });
@@ -865,6 +1034,10 @@ class PedagogoV2App {
         break;
       case 'rate-item':
       case 'drill-rate': {
+        if (!caps.canRateStudyItems) {
+          this.toast('Mastery rating is reserved for the main student.');
+          return;
+        }
         const item = this.state.studyItems.find((i) => i.id === data.itemId);
         if (!item) return;
         const updated = rateStudyItem(item, data.rating, { usedHint: data.usedHint === 'true' });
@@ -991,6 +1164,7 @@ class PedagogoV2App {
   }
 
   async updateLastResume(lastResume) {
+    if (!this.getCapabilities().canUpdateLastResume) return;
     await this.store.saveEntity(
       'profile',
       { ...this.state.profile, lastResume: { ...lastResume, savedAt: new Date().toISOString() } },
@@ -1183,6 +1357,7 @@ class PedagogoV2App {
     const prevFocus = document.activeElement;
     host.innerHTML = `<div class="modal-panel">${htmlContent}</div>`;
     host.hidden = false;
+    document.body?.classList?.add?.('modal-open');
 
     const panel = host.querySelector('.modal-panel');
     const heading = panel?.querySelector?.('h1, h2, h3');
@@ -1240,6 +1415,7 @@ class PedagogoV2App {
     host.innerHTML = '';
     host.removeAttribute('aria-labelledby');
     host.removeAttribute('aria-label');
+    document.body?.classList?.remove?.('modal-open');
     if (typeof this._activeModalCleanup === 'function') {
       const fn = this._activeModalCleanup;
       this._activeModalCleanup = null;
@@ -1272,6 +1448,7 @@ class PedagogoV2App {
   }
 
   openOnboardingModal() {
+    if (!this.getCapabilities().canShowOnboarding) return;
     const p = this.state.profile;
     this.openModal(
       `
@@ -1293,12 +1470,6 @@ class PedagogoV2App {
             <input id="ob-goal" class="input" type="text" value="${escapeHtml(p.semesterGoal || 'BSEd Science · Future Science Educator')}">
           </div>
         </div>
-        <div class="notice-info">
-          <label class="row" style="align-items:flex-start;cursor:pointer;">
-            <input type="checkbox" id="ob-share-consent" ${p.shareScheduleWithPartner ? 'checked' : ''} style="margin-top:4px;">
-            <span><strong>Optional partner schedule sharing (explicit consent):</strong> Let my partner see only my class schedule &amp; exam dates in The Nest calendar so he knows when I'm busy. Notes, reviewers, lab reports, and scores always stay 100% private.</span>
-          </label>
-        </div>
         <div class="row" style="justify-content:flex-end;">
           <button type="submit" class="btn" data-ob-next="blank">Start Blank</button>
           <button type="submit" class="btn btn-primary" data-ob-next="catalog">Pick My Science Subjects →</button>
@@ -1314,7 +1485,6 @@ class PedagogoV2App {
           });
           panel.querySelector('#form-onboarding')?.addEventListener('submit', async (e) => {
             e.preventDefault();
-            const consented = Boolean(panel.querySelector('#ob-share-consent')?.checked);
             await this.store.saveEntity(
               'profile',
               {
@@ -1323,8 +1493,6 @@ class PedagogoV2App {
                 degreeTrack: 'BSED_SCIENCE',
                 semesterLabel: panel.querySelector('#ob-sem')?.value?.trim() || 'Current Semester',
                 semesterGoal: panel.querySelector('#ob-goal')?.value?.trim() || 'BSEd Science · Future Science Educator',
-                shareScheduleWithPartner: consented,
-                scheduleShareConsentedAt: consented ? new Date().toISOString() : null,
                 onboardingCompleted: true,
               },
               { entityType: 'profile' },
@@ -2267,7 +2435,7 @@ class PedagogoV2App {
             const url = await this.sync.getNotebookPhotoUrl(objectKey);
             if (!url) throw new Error('Pair with The Nest to view synced photos.');
             body.className = '';
-            body.innerHTML = `<img src="${escapeHtml(url)}" alt="Handwritten notebook or whiteboard solution" style="max-width:100%;border-radius:12px;">`;
+            body.innerHTML = `<img src="${escapeHtml(url)}" alt="Handwritten notebook or whiteboard solution" loading="lazy" decoding="async" style="max-width:100%;border-radius:12px;">`;
           } catch (err) {
             body.className = 'notice-warn';
             body.textContent = err?.message || 'Could not load notebook photo while offline or unpaired.';
@@ -2360,46 +2528,67 @@ class PedagogoV2App {
     );
   }
 
-  openSettingsModal() {
-    const p = this.state.profile;
-    const paired = Boolean(this.syncStatus.paired || this.state.syncMeta?.pairedAt);
-    const pairLabel = this.state.syncMeta?.pairedLabel || 'Laptop';
+  async openLegacyOutboxHoldModal(info = null) {
+    const outbox = await this.store.getOutbox().catch(() => []);
+    const pendingCount = Number(info?.pendingCount ?? outbox.length);
     this.openModal(
       `
-      <h2>Sync, Encrypted Backup &amp; Settings</h2>
+      <span class="pill pill-warn" style="width:fit-content;">Sync Paused for Review</span>
+      <h2>Review Saved Browser Edits</h2>
+      <p class="muted">
+        This browser holds <strong>${pendingCount}</strong> unsynced study edit(s) from before the 2-role workspace upgrade.
+        Save a JSON copy first or clear this old browser queue to sync cleanly with your connected Nest workspace.
+      </p>
+      <div class="row" style="justify-content:flex-end;">
+        <button type="button" class="btn btn-sm" id="btn-legacy-export">Download JSON First</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-legacy-clear">Clear Legacy Queue &amp; Sync</button>
+      </div>`,
+      {
+        onMount: (panel) => {
+          panel.querySelector('#btn-legacy-export')?.addEventListener('click', async () => {
+            try {
+              const bundle = await this.sync.exportLegacyOutboxBundle();
+              const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `pedagogo-legacy-queue-${isoDateOnly(new Date())}.json`;
+              a.click();
+              URL.revokeObjectURL(url);
+              this.toast('Saved legacy queue JSON copy.');
+            } catch (err) {
+              this.toast(err?.message || 'Could not export queue.');
+            }
+          });
+          panel.querySelector('#btn-legacy-clear')?.addEventListener('click', async () => {
+            const btn = panel.querySelector('#btn-legacy-clear');
+            if (btn) btn.disabled = true;
+            try {
+              const res = await this.sync.clearLegacyOutboxAndSync();
+              this.closeModal();
+              this.toast(res?.ok ? 'Legacy queue cleared & synced.' : 'Legacy queue cleared.');
+              await this.reloadAndRender();
+            } catch (err) {
+              if (btn) btn.disabled = false;
+              this.toast(err?.message || 'Could not clear queue.');
+            }
+          });
+        },
+      },
+    );
+  }
 
-      <section class="stack" style="padding:12px;border:1px solid var(--nest-border);border-radius:14px;">
-        <h3>1. The Nest Connection &amp; Shared PC Safety</h3>
-        <p class="muted">This browser stays paired via same-origin HttpOnly cookies. On a shared or public computer, use Disconnect &amp; Wipe This Browser before leaving.</p>
-        ${
-          paired
-            ? `<div class="stack">
-                <div class="row-between">
-                  <span class="pill pill-green">Paired · ${escapeHtml(pairLabel)}</span>
-                  <div class="row">
-                    <button type="button" class="btn btn-soft btn-sm" id="btn-set-sync">Sync Now</button>
-                    <button type="button" class="btn btn-sm" id="btn-set-disconnect">Lock &amp; Disconnect</button>
-                  </div>
-                </div>
-                <div class="row-between" style="padding-top:8px;border-top:1px solid var(--nest-border);">
-                  <span class="muted">Shared computer? Remove all cached local data on this browser.</span>
-                  <button type="button" class="btn btn-danger btn-sm" id="btn-set-wipe">Disconnect &amp; Wipe This Browser</button>
-                </div>
-                <div id="wipe-confirm-box" class="notice-warn stack" hidden>
-                  <span><strong>Confirm browser wipe:</strong> This signs out this browser and permanently erases all local study records and offline caches stored here. Your synced copy in The Nest remains safe.</span>
-                  <div class="row" style="justify-content:flex-end;">
-                    <button type="button" class="btn btn-sm" id="btn-wipe-cancel">Cancel</button>
-                    <button type="button" class="btn btn-danger btn-sm" id="btn-wipe-confirm">Confirm Wipe &amp; Lock</button>
-                  </div>
-                </div>
-              </div>`
-            : `<form id="form-pair" class="row">
-                <input id="pair-code-input" class="input" style="flex:1;text-transform:uppercase;letter-spacing:0.12em;" maxlength="8" placeholder="6-CHAR CODE" required>
-                <button type="submit" class="btn btn-primary btn-sm">Connect Laptop</button>
-              </form>`
-        }
-      </section>
+  openSettingsModal() {
+    const p = this.state.profile;
+    const caps = this.getCapabilities();
+    const meta = this.state.syncMeta || {};
+    const paired = Boolean(this.syncStatus.paired || meta.pairedAt);
+    const pairLabel = meta.pairedLabel || 'Device';
+    const ownerLabel = this.sync?.identity?.workspaceOwnerLabel || meta.workspaceOwnerLabel || p.displayName || 'Main Student';
+    const localTheme = this.getActiveThemeMode();
 
+    const profileSectionHtml = caps.canEditProfile
+      ? `
       <form id="form-settings-profile" class="stack" style="padding:12px;border:1px solid var(--nest-border);border-radius:14px;">
         <h3>2. Profile, Appearance &amp; Rest Cap</h3>
         <div class="grid-2">
@@ -2440,17 +2629,32 @@ class PedagogoV2App {
             <input id="set-qend" class="input" type="time" value="${escapeHtml(p.quietHoursEnd || '07:00')}">
           </div>
         </div>
-        <div class="notice-info">
-          <label class="row" style="align-items:flex-start;cursor:pointer;">
-            <input type="checkbox" id="set-share-sched" ${p.shareScheduleWithPartner ? 'checked' : ''} style="margin-top:4px;">
-            <span><strong>Partner schedule sharing (explicit consent):</strong> Share ONLY class times &amp; exam dates with my partner in The Nest calendar. Uncheck anytime to pause immediately.${p.scheduleShareConsentedAt ? ` Consented ${escapeHtml(new Date(p.scheduleShareConsentedAt).toLocaleDateString())}.` : ''}</span>
-          </label>
-        </div>
         <div class="row" style="justify-content:flex-end;">
           <button type="submit" class="btn btn-primary btn-sm">Save Preferences</button>
         </div>
-      </form>
+      </form>`
+      : `
+      <form id="form-helper-theme" class="stack" style="padding:12px;border:1px solid var(--nest-border);border-radius:14px;">
+        <h3>2. Workspace Summary &amp; Local Appearance</h3>
+        <div class="notice-info">
+          <strong>${escapeHtml(ownerLabel)}'s Study Workspace</strong> · ${escapeHtml(p.semesterLabel || 'Current Semester')} · Daily cap ${Number(p.dailyStudyCapMins || 120)} min · Quiet hours ${escapeHtml(p.quietHoursStart || '22:00')}-${escapeHtml(p.quietHoursEnd || '07:00')}.
+          <br><span class="muted">Profile settings belong to the main student. Your appearance choice below applies to this browser only.</span>
+        </div>
+        <div class="field">
+          <label for="set-local-theme">Reading Appearance (This Browser)</label>
+          <select id="set-local-theme" class="select">
+            <option value="auto" ${localTheme === 'auto' ? 'selected' : ''}>Auto (Match Device)</option>
+            <option value="light" ${localTheme === 'light' ? 'selected' : ''}>Paper Light</option>
+            <option value="dark" ${localTheme === 'dark' ? 'selected' : ''}>Night Study</option>
+          </select>
+        </div>
+        <div class="row" style="justify-content:flex-end;">
+          <button type="submit" class="btn btn-primary btn-sm">Save Appearance</button>
+        </div>
+      </form>`;
 
+    const backupSectionHtml = caps.canManageBackup
+      ? `
       <section class="stack" style="padding:12px;border:1px solid var(--nest-border);border-radius:14px;">
         <h3>3. Encrypted Offline Backup (.pedagogo.enc · AES-256-GCM)</h3>
         <div class="field">
@@ -2464,19 +2668,75 @@ class PedagogoV2App {
             <input id="bk-file-input" type="file" accept=".enc,.json" hidden>
           </label>
         </div>
+      </section>`
+      : '';
+
+    this.openModal(
+      `
+      <h2>${caps.canManageBackup ? 'Sync, Encrypted Backup &amp; Settings' : 'Sync &amp; Settings'}</h2>
+
+      ${
+        this.sync?.legacyOutboxHold
+          ? `<div class="notice-warn row-between">
+              <span><strong>Pending legacy queue:</strong> Review old local edits before syncing.</span>
+              <button type="button" class="btn btn-sm" id="btn-open-legacy-hold">Review Queue</button>
+            </div>`
+          : ''
+      }
+
+      <section class="stack" style="padding:12px;border:1px solid var(--nest-border);border-radius:14px;">
+        <h3>1. The Nest Connection &amp; Shared Device Safety</h3>
+        <p class="muted">This browser stays paired via same-origin HttpOnly cookies. On a shared or public computer, use Disconnect &amp; Wipe This Browser before leaving.</p>
+        ${
+          paired
+            ? `<div class="stack">
+                <div class="row-between">
+                  <span class="pill ${caps.isMain ? 'pill-violet' : 'pill-helper'}">Paired · ${escapeHtml(pairLabel)}</span>
+                  <div class="row">
+                    <button type="button" class="btn btn-soft btn-sm" id="btn-set-sync">Sync Now</button>
+                    <button type="button" class="btn btn-sm" id="btn-set-disconnect">Lock &amp; Disconnect</button>
+                  </div>
+                </div>
+                <div class="row-between" style="padding-top:8px;border-top:1px solid var(--nest-border);">
+                  <span class="muted">Shared computer? Remove all cached local data on this browser.</span>
+                  <button type="button" class="btn btn-danger btn-sm" id="btn-set-wipe">Disconnect &amp; Wipe This Browser</button>
+                </div>
+                <div id="wipe-confirm-box" class="notice-warn stack" hidden>
+                  <span><strong>Confirm browser wipe:</strong> This signs out this browser and permanently erases all local study records and offline caches stored here. Your synced copy in The Nest remains safe.</span>
+                  <div class="row" style="justify-content:flex-end;">
+                    <button type="button" class="btn btn-sm" id="btn-wipe-cancel">Cancel</button>
+                    <button type="button" class="btn btn-danger btn-sm" id="btn-wipe-confirm">Confirm Wipe &amp; Lock</button>
+                  </div>
+                </div>
+              </div>`
+            : `<form id="form-pair" class="row">
+                <input id="pair-code-input" class="input" style="flex:1;text-transform:uppercase;letter-spacing:0.12em;" maxlength="8" placeholder="6-CHAR CODE" required>
+                <button type="submit" class="btn btn-primary btn-sm">Connect Desk</button>
+              </form>`
+        }
       </section>
+
+      ${profileSectionHtml}
+      ${backupSectionHtml}
 
       <div class="row" style="justify-content:flex-end;">
         <button type="button" class="btn" data-close-modal>Close</button>
       </div>`,
       {
         onMount: (panel) => {
+          panel.querySelector('#btn-open-legacy-hold')?.addEventListener('click', () => {
+            void this.openLegacyOutboxHoldModal();
+          });
           panel.querySelector('#form-pair')?.addEventListener('submit', async (e) => {
             e.preventDefault();
             try {
               await this.sync.pairWithCode(panel.querySelector('#pair-code-input').value);
               this.closeModal();
-              this.toast('Laptop paired with The Nest!');
+              if (this.sync?.legacyOutboxHold) {
+                await this.openLegacyOutboxHoldModal();
+                return;
+              }
+              this.toast('Device paired with The Nest!');
               await this.reloadAndRender();
             } catch (err) {
               this.toast(err?.message || 'Pairing failed — check the code.');
@@ -2484,13 +2744,15 @@ class PedagogoV2App {
           });
           panel.querySelector('#btn-set-sync')?.addEventListener('click', async () => {
             const res = await this.sync.syncNow();
-            if (res?.ok) {
+            if (res?.legacyHold) {
+              await this.openLegacyOutboxHoldModal();
+            } else if (res?.ok) {
               await this.refreshStateFromBackgroundSync();
               this.toast('Sync complete.');
             } else if (res?.offline) {
               this.toast('Offline — edits stay saved locally until you reconnect.');
             } else if (res?.unpaired) {
-              this.toast('Connect this laptop from The Nest Study Hub first.');
+              this.toast('Connect this desk from The Nest Study Hub first.');
             } else if (!res?.revoked) {
               this.toast(res?.error || 'Sync paused — please retry.');
             }
@@ -2513,12 +2775,18 @@ class PedagogoV2App {
             this.closeModal();
             this.relock('wiped');
           });
+          panel.querySelector('#form-helper-theme')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const nextTheme = panel.querySelector('#set-local-theme')?.value || 'auto';
+            await this.store.saveSyncMeta({ localThemeMode: nextTheme });
+            this.applyTheme(nextTheme);
+            this.closeModal();
+            this.toast('Local reading appearance saved.');
+            await this.reloadAndRender();
+          });
           panel.querySelector('#form-settings-profile')?.addEventListener('submit', async (e) => {
             e.preventDefault();
-            const share = Boolean(panel.querySelector('#set-share-sched')?.checked);
-            const consentedAt = share
-              ? this.state.profile.scheduleShareConsentedAt || new Date().toISOString()
-              : null;
+            if (!this.getCapabilities().canEditProfile) return;
             const nextTheme = panel.querySelector('#set-theme')?.value || 'auto';
             await this.store.saveEntity(
               'profile',
@@ -2532,8 +2800,6 @@ class PedagogoV2App {
                 quietHoursStart: panel.querySelector('#set-qstart').value || '22:00',
                 quietHoursEnd: panel.querySelector('#set-qend').value || '07:00',
                 semesterGoal: panel.querySelector('#set-goal').value.trim(),
-                shareScheduleWithPartner: share,
-                scheduleShareConsentedAt: consentedAt,
               },
               { entityType: 'profile' },
             );
@@ -2543,40 +2809,44 @@ class PedagogoV2App {
             await this.reloadAndRender({ triggerSync: true });
           });
 
-          panel.querySelector('#btn-bk-export')?.addEventListener('click', async () => {
-            try {
-              const pass = panel.querySelector('#bk-pass').value;
-              const snap = await this.store.exportSnapshot();
-              const enc = await encryptBackupPayload(snap, pass);
-              const blob = new Blob([enc], { type: 'application/json' });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url;
-              a.download = `pedagogo-backup-${isoDateOnly(new Date())}.pedagogo.enc`;
-              a.click();
-              URL.revokeObjectURL(url);
-              await this.store.saveSyncMeta({ lastBackupAt: new Date().toISOString() });
-              this.toast('Encrypted .pedagogo.enc backup downloaded!');
-            } catch (err) {
-              this.toast(err?.message || 'Backup export failed.');
-            }
-          });
+          if (caps.canManageBackup) {
+            panel.querySelector('#btn-bk-export')?.addEventListener('click', async () => {
+              if (!this.getCapabilities().canManageBackup) return;
+              try {
+                const pass = panel.querySelector('#bk-pass').value;
+                const snap = await this.store.exportSnapshot();
+                const enc = await encryptBackupPayload(snap, pass);
+                const blob = new Blob([enc], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `pedagogo-backup-${isoDateOnly(new Date())}.pedagogo.enc`;
+                a.click();
+                URL.revokeObjectURL(url);
+                await this.store.saveSyncMeta({ lastBackupAt: new Date().toISOString() });
+                this.toast('Encrypted .pedagogo.enc backup downloaded!');
+              } catch (err) {
+                this.toast(err?.message || 'Backup export failed.');
+              }
+            });
 
-          panel.querySelector('#bk-file-input')?.addEventListener('change', async (e) => {
-            const file = e.target.files?.[0];
-            if (!file) return;
-            try {
-              const pass = panel.querySelector('#bk-pass').value;
-              const raw = await file.text();
-              const snapshot = await decryptBackupPayload(raw, pass);
-              await this.store.restoreSnapshot(snapshot);
-              this.closeModal();
-              this.toast('Study data restored cleanly from encrypted backup!');
-              await this.reloadAndRender();
-            } catch (err) {
-              this.toast(err?.message || 'Could not restore backup.');
-            }
-          });
+            panel.querySelector('#bk-file-input')?.addEventListener('change', async (e) => {
+              if (!this.getCapabilities().canManageBackup) return;
+              const file = e.target.files?.[0];
+              if (!file) return;
+              try {
+                const pass = panel.querySelector('#bk-pass').value;
+                const raw = await file.text();
+                const snapshot = await decryptBackupPayload(raw, pass);
+                await this.store.restoreSnapshot(snapshot);
+                this.closeModal();
+                this.toast('Study data restored cleanly from encrypted backup!');
+                await this.reloadAndRender();
+              } catch (err) {
+                this.toast(err?.message || 'Could not restore backup.');
+              }
+            });
+          }
         },
       },
     );

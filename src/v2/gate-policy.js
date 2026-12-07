@@ -105,3 +105,25 @@ export async function wipeBrowserData(
 
   return { cleared: true };
 }
+
+/**
+ * Pure UI + handler capability matrix for Violet ('main') vs Green ('helper').
+ * Note: Backup export/restore is a UI control (Helper already reads the workspace),
+ * while Profile edits & Leitner mastery are strictly enforced server-side.
+ */
+export function getDeskCapabilities(role = 'main') {
+  const isMain = role !== 'helper';
+  return {
+    role: isMain ? 'main' : 'helper',
+    isMain,
+    isHelper: !isMain,
+    canEditProfile: isMain,
+    canShowOnboarding: isMain,
+    canToggleLightDay: isMain,
+    canUpdateLastResume: isMain,
+    canManageBackup: isMain,
+    canRateStudyItems: isMain,
+    canEditStudyContent: true,
+    canSendCheer: !isMain,
+  };
+}

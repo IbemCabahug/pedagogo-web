@@ -274,11 +274,11 @@ export function renderShowcaseMarkup({
               <p class="muted">Your 6-word Nest key stays on your phone and is never typed into a web browser.</p>
             </li>
             <li>
-              <strong>Open Study Hub and tap Connect Laptop</strong>
-              <p class="muted">Generate a single-use 6-character code that expires after 5 minutes.</p>
+              <strong>Open Study Hub and tap Connect Desk</strong>
+              <p class="muted">Generate a single-use 6-character code from your own Nest account that expires after 5 minutes.</p>
             </li>
             <li>
-              <strong>Enter the code on this laptop</strong>
+              <strong>Enter the code on this browser</strong>
               <p class="muted">The browser stays paired for up to 30 days of offline study and can be wiped anytime in Settings.</p>
             </li>
           </ol>
@@ -330,7 +330,7 @@ export function mountPublicShowcase({
           <button type="button" class="btn btn-sm" id="btn-unlock-close" aria-label="Close pairing dialog">Close</button>
         </div>
         <p class="muted">
-          In The Nest Android app, open <strong>Study Hub -&gt; Connect Laptop</strong> and enter the 6-character code below.
+          In The Nest Android app, open <strong>Study Hub -&gt; Connect Desk</strong> and enter the 6-character code below.
         </p>
         <form id="form-nest-unlock" class="stack" novalidate>
           <div class="field">
@@ -348,7 +348,7 @@ export function mountPublicShowcase({
             >
           </div>
           <div class="field">
-            <label for="unlock-label-input">Laptop label (optional)</label>
+            <label for="unlock-label-input">Device label (optional)</label>
             <input
               id="unlock-label-input"
               class="input"

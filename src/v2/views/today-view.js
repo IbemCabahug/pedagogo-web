@@ -2,7 +2,8 @@
  * Pedagogo Desk V2 — Calm "Today Focus" View
  */
 import { escapeHtml } from '../../utils/sanitize.js';
-import { buildDailyFocusPlan, computeQuietGrowth, isoDateOnly } from '../companion-engine.js';
+import { buildDailyFocusPlan, computeQuietGrowth } from '../companion-engine.js';
+import { getDeskCapabilities } from '../gate-policy.js';
 
 /**
  * Apply "Swap" overrides: swaps maps slot index -> pinned slot ID (string) or legacy
@@ -105,8 +106,9 @@ function greetingForHour(hour) {
   return 'Good evening';
 }
 
-export function renderTodayView(state, ctx) {
-  const { profile, subjects, tasks, reviewers, studyItems } = state;
+export function renderTodayView(state, ctx = {}) {
+  const { profile, subjects, tasks, reviewers, studyItems, syncMeta } = state;
+  const caps = ctx.capabilities || getDeskCapabilities(syncMeta?.role || 'main');
   const now = new Date();
   const plan = buildDailyFocusPlan({
     subjects,
@@ -137,12 +139,16 @@ export function renderTodayView(state, ctx) {
   );
 
   const greet = greetingForHour(now.getHours());
-  const displayName = profile.displayName ? `, ${escapeHtml(profile.displayName)}` : '';
+  const ownerLabel = syncMeta?.workspaceOwnerLabel || profile.displayName || 'Study Desk';
+  const displayName = caps.isMain && profile.displayName ? `, ${escapeHtml(profile.displayName)}` : '';
   const todayFormatted = now.toLocaleDateString('en-US', {
     weekday: 'long',
     month: 'long',
     day: 'numeric',
   });
+  const headerSubline = caps.isMain
+    ? `${escapeHtml(todayFormatted)} · ${escapeHtml(profile.semesterGoal || 'College Study')}`
+    : `${escapeHtml(todayFormatted)} · Helping on ${escapeHtml(ownerLabel)}'s Study Desk`;
 
   const resume = profile.lastResume;
   const resumeHtml = resume
@@ -254,14 +260,40 @@ export function renderTodayView(state, ctx) {
           .join('')
       : `<p class="muted">No upcoming quizzes or exams added yet. Add exam dates in <strong>Subjects</strong> or via <strong>Paste GC Announcement</strong> for automatic calm study chunks.</p>`;
 
-  const cheerNote = profile.cheerNote;
-  const cheerHtml =
-    cheerNote && cheerNote.message
+  const cheerNote = syncMeta?.cheerNote || profile.cheerNote;
+  const cheerUpdatedLabel = cheerNote?.updatedAt
+    ? new Date(cheerNote.updatedAt).toLocaleDateString()
+    : '';
+  const cheerHtml = caps.canSendCheer
+    ? `
+      <section class="cheer-card" data-cheer-card aria-label="Send cheer note to main student">
+        <div class="row-between" style="margin-bottom:8px;">
+          <span class="pill pill-helper">Cheer ${escapeHtml(ownerLabel)} On</span>
+          <span class="muted tabular" data-cheer-updated>${escapeHtml(cheerUpdatedLabel ? `Saved ${cheerUpdatedLabel}` : 'One-way encouragement')}</span>
+        </div>
+        <form id="form-cheer-note" class="cheer-form">
+          <textarea
+            id="cheer-note-input"
+            class="textarea cheer-textarea"
+            maxlength="280"
+            required
+            placeholder="Write a short encouraging note for your partner (up to 280 chars)..."
+          >${escapeHtml(cheerNote?.message || '')}</textarea>
+          <div class="row-between">
+            <span class="muted tabular" data-cheer-count>${String(cheerNote?.message || '').length}/280</span>
+            <div class="row">
+              <span class="muted" data-cheer-status role="status" aria-live="polite"></span>
+              <button type="submit" class="btn btn-primary btn-sm" id="btn-send-cheer">Send Cheer Note</button>
+            </div>
+          </div>
+        </form>
+      </section>`
+    : cheerNote && cheerNote.message
       ? `
-        <section class="cheer-card" aria-label="Encouragement note from your partner">
+        <section class="cheer-card" data-cheer-card aria-label="Encouragement note from your partner">
           <div class="row-between" style="margin-bottom:6px;">
             <span class="pill pill-violet">Cheer Me On · From your partner</span>
-            <span class="muted" style="color:var(--nest-violet-ink);opacity:0.8;">${escapeHtml(new Date(cheerNote.updatedAt).toLocaleDateString())}</span>
+            <span class="muted" style="color:var(--nest-violet-ink);opacity:0.8;">${escapeHtml(cheerUpdatedLabel)}</span>
           </div>
           <p style="font-weight:600;font-size:1rem;">${escapeHtml(cheerNote.message)}</p>
         </section>`
@@ -270,8 +302,8 @@ export function renderTodayView(state, ctx) {
   return `
     <header class="row-between">
       <div class="stack" style="gap:4px;">
-        <h1 class="display-title">${greet}${displayName}</h1>
-        <p class="muted">${escapeHtml(todayFormatted)} · ${escapeHtml(profile.semesterGoal || 'College Study')}</p>
+        <h1 class="display-title">${caps.isMain ? `${greet}${displayName}` : 'Study Helper View'}</h1>
+        <p class="muted">${headerSubline}</p>
       </div>
       <div class="row">
         <button type="button" class="btn btn-sm" data-action="open-paste-modal">Paste GC Announcement</button>
@@ -288,11 +320,15 @@ export function renderTodayView(state, ctx) {
           <h2>Today's Focus (Max ${plan.isLightDay ? 2 : 3})</h2>
           <p class="muted">Gentle suggestions based on upcoming exams, tasks, and shaky topics — always adjustable.</p>
         </div>
-        <div class="row">
-          <button type="button" class="btn btn-sm ${plan.isLightDay ? 'btn-soft' : ''}" data-action="toggle-light-day" aria-pressed="${plan.isLightDay}">
-            ${plan.isLightDay ? 'Light day active' : 'Light day today'}
-          </button>
-        </div>
+        ${
+          caps.canToggleLightDay
+            ? `<div class="row">
+                <button type="button" class="btn btn-sm ${plan.isLightDay ? 'btn-soft' : ''}" data-action="toggle-light-day" aria-pressed="${plan.isLightDay}">
+                  ${plan.isLightDay ? 'Light day active' : 'Light day today'}
+                </button>
+              </div>`
+            : ''
+        }
       </div>
       ${closureHtml}
       <div class="stack">${slotsHtml}</div>

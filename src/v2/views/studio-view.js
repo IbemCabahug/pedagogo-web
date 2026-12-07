@@ -116,7 +116,7 @@ export function renderStudioView(state, ctx) {
             <h3>Live Rendered Preview (As Seen on Phone)</h3>
             <span class="muted tabular">${Math.max(1, Math.ceil(new Blob([editing.contentMarkdown || '']).size / 1024))} KB synced text</span>
           </div>
-          <div id="studio-live-preview" class="prose-body">${renderRichStudyMarkdown(editing.contentMarkdown || '')}</div>
+          <div id="studio-live-preview" class="prose-body scroll-x">${renderRichStudyMarkdown(editing.contentMarkdown || '')}</div>
         </div>
 
         ${photosHtml}

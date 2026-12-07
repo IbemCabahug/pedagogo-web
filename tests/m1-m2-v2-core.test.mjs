@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { PedagogoIdbStore, createDefaultProfile } from '../src/v2/idb-store.js';
+import { getDeskCapabilities } from '../src/v2/gate-policy.js';
+import { DocumentParser, MAX_DOCUMENT_BYTES } from '../src/document-parser.js';
 import { encryptBackupPayload, decryptBackupPayload } from '../src/v2/crypto-backup.js';
 import {
   buildDailyFocusPlan,
@@ -26,11 +28,11 @@ import {
   searchPeriodicElements,
 } from '../src/v2/science-reference.js';
 
-test('idb-store: defaults shareScheduleWithPartner to false (explicit consent required) and handles CRUD + outbox', async () => {
+test('idb-store: omits retired schedule-sharing consent fields and handles CRUD + outbox', async () => {
   const store = new PedagogoIdbStore();
   const initial = await store.init();
-  assert.equal(initial.profile.shareScheduleWithPartner, false);
-  assert.equal(initial.profile.scheduleShareConsentedAt, null);
+  assert.equal('shareScheduleWithPartner' in initial.profile, false);
+  assert.equal('scheduleShareConsentedAt' in initial.profile, false);
   assert.equal(initial.profile.careerStage, 'student');
   assert.equal(initial.profile.degreeTrack, 'BSED_SCIENCE');
 
@@ -1155,4 +1157,564 @@ test('idb-store: restoreSnapshot clears stale outbox and rejects non-object prof
   assert.equal(restored.outbox.length, 0, 'Successful restoreSnapshot must clear stale outbox entries');
   assert.equal(restored.subjects.length, 1);
   assert.equal(restored.tasks.length, 0);
+});
+
+test('gate-policy: getDeskCapabilities separates Violet (main) vs Green (helper)', () => {
+  const mainCaps = getDeskCapabilities('main');
+  assert.equal(mainCaps.isMain, true);
+  assert.equal(mainCaps.isHelper, false);
+  assert.equal(mainCaps.canEditProfile, true);
+  assert.equal(mainCaps.canShowOnboarding, true);
+  assert.equal(mainCaps.canToggleLightDay, true);
+  assert.equal(mainCaps.canUpdateLastResume, true);
+  assert.equal(mainCaps.canManageBackup, true);
+  assert.equal(mainCaps.canRateStudyItems, true);
+  assert.equal(mainCaps.canEditStudyContent, true);
+  assert.equal(mainCaps.canSendCheer, false);
+
+  const helperCaps = getDeskCapabilities('helper');
+  assert.equal(helperCaps.isMain, false);
+  assert.equal(helperCaps.isHelper, true);
+  assert.equal(helperCaps.canEditProfile, false);
+  assert.equal(helperCaps.canShowOnboarding, false);
+  assert.equal(helperCaps.canToggleLightDay, false);
+  assert.equal(helperCaps.canUpdateLastResume, false);
+  assert.equal(helperCaps.canManageBackup, false);
+  assert.equal(helperCaps.canRateStudyItems, false);
+  assert.equal(helperCaps.canEditStudyContent, true);
+  assert.equal(helperCaps.canSendCheer, true);
+});
+
+test('cloud-sync: protocolVersion 2 push binding, firstSkippedSeq retention, older-revision guard, and helper profile===null reconciliation', async () => {
+  const store = new PedagogoIdbStore();
+  await store.init();
+
+  let pushBodies = [];
+  let logoutBodies = [];
+  let pullPage = 0;
+
+  const mockFetch = async (url, opts) => {
+    const body = opts?.body ? JSON.parse(opts.body) : null;
+    if (url.endsWith('/pedagogo/auth/pair/exchange')) {
+      return new Response(
+        JSON.stringify({
+          role: 'helper',
+          identityKey: 'green',
+          actorUserId: 'user-green',
+          actorLabel: 'Green',
+          workspaceOwnerUserId: 'user-violet',
+          workspaceOwnerLabel: 'Violet',
+          webSessionId: 'ws-green-1',
+          accessToken: 'tok-green-1',
+          accessTokenExpiresAt: new Date(Date.now() + 900_000).toISOString(),
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith('/pedagogo/sync/push')) {
+      pushBodies.push(body);
+      return new Response(
+        JSON.stringify({
+          results: body.mutations.map((m) => ({
+            clientMutationId: m.clientMutationId,
+            entityType: m.entityType,
+            entityId: m.entityId,
+            status: m.entityType === 'profile' ? 'rejected' : 'applied',
+            reason: m.entityType === 'profile' ? 'forbidden_helper_action' : undefined,
+          })),
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/pedagogo/sync/changes')) {
+      pullPage += 1;
+      if (pullPage === 1) {
+        return new Response(
+          JSON.stringify({
+            role: 'helper',
+            identityKey: 'green',
+            actorUserId: 'user-green',
+            actorLabel: 'Green',
+            workspaceOwnerUserId: 'user-violet',
+            workspaceOwnerLabel: 'Violet',
+            latestSeq: 505,
+            profile: null,
+            cheerNote: { id: 'c1', authorUserId: 'user-green', recipientUserId: 'user-violet', message: 'Kaya!', updatedAt: new Date().toISOString() },
+            changes: Array.from({ length: SYNC_PULL_PAGE_SIZE }, (_, idx) => {
+              const seq = idx + 1;
+              return {
+                seq,
+                entityType: seq === 10 ? 'task' : seq === 11 ? 'profile' : 'subject',
+                entityId: seq === 10 ? 'tsk_pending' : seq === 11 ? 'current' : `sub_${seq}`,
+                op: 'upsert',
+                payload:
+                  seq === 10
+                    ? { id: 'tsk_pending', title: 'Stale server task', completed: false, revision: 1 }
+                    : seq === 11
+                      ? { id: 'current', displayName: 'Historical Delta Should Be Ignored', revision: 9 }
+                      : { id: `sub_${seq}`, code: `SCI ${seq}`, title: 'Science', colorToken: 'green', scheduleSlots: [], examDates: [], revision: 1 },
+                updatedAt: new Date().toISOString(),
+              };
+            }),
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          role: 'helper',
+          identityKey: 'green',
+          actorUserId: 'user-green',
+          actorLabel: 'Green',
+          workspaceOwnerUserId: 'user-violet',
+          workspaceOwnerLabel: 'Violet',
+          latestSeq: 505,
+          profile: null,
+          changes: [
+            {
+              seq: 505,
+              entityType: 'subject',
+              entityId: 'sub_999',
+              op: 'upsert',
+              payload: { id: 'sub_999', code: 'NEW', title: 'Should Not Clobber Revision 5', colorToken: 'green', scheduleSlots: [], examDates: [], revision: 2 },
+              updatedAt: new Date().toISOString(),
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith('/pedagogo/auth/logout')) {
+      logoutBodies.push(body);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+
+  // Seed dirty profile & higher-revision local subject after pairing; also pre-pair cleanly on empty outbox
+  const sync = new PedagogoCloudSync({ store, fetchImpl: mockFetch });
+  await sync.pairWithCode('ABC123', 'Phone Chrome');
+  pullPage = 0;
+
+  // Now put local edits directly: dirty helper profile + newer local revision on sub_999 + pending outbox for tsk_pending
+  await store.saveEntity('profile', { id: 'current', displayName: 'Dirty Helper Name' }, { queueSync: false });
+  await store.saveEntity(
+    'subjects',
+    { id: 'sub_999', code: 'LOCAL5', title: 'Newer Local Rev 5', colorToken: 'green', scheduleSlots: [], examDates: [], revision: 5 },
+    { queueSync: false },
+  );
+  await store.saveEntity(
+    'tasks',
+    { id: 'tsk_pending', title: 'Local pending task', completed: false, revision: 2 },
+    { entityType: 'task' },
+  );
+
+  // Add a pending task that won't be acknowledged yet by simulating custom push during sync
+  // Wait: verify normal push envelope first, then test skipped seq directly via applyServerChanges + pull
+  const syncRes = await sync.syncNow();
+  assert.equal(syncRes.ok, true);
+  assert.equal(pushBodies[0].protocolVersion, 2);
+  assert.equal(pushBodies[0].actorUserId, 'user-green');
+  assert.equal(pushBodies[0].workspaceOwnerUserId, 'user-violet');
+
+  const after = await store.loadAll();
+  // profile === null for helper resets dirty helper profile to clean default (plus cheerNote), ignoring historical profile delta seq 11
+  assert.equal(after.profile.displayName, '');
+  // sub_999 stayed revision 5 (not clobbered by seq 505 rev 2)
+  const s999 = after.subjects.find((s) => s.id === 'sub_999');
+  assert.equal(s999.title, 'Newer Local Rev 5');
+  assert.equal(s999.revision, 5);
+
+  // Verify firstSkippedSeq watermark retention when tsk_pending remains in outbox during pull
+  await store.saveEntity('tasks', { id: 'tsk_pending', title: 'Still pending', completed: true }, { entityType: 'task' });
+  pullPage = 0;
+  // Reset lastSeq to 0 and skip push by hooking _request once for push to leave tsk_pending pending
+  await store.saveSyncMeta({ lastSeq: 0 });
+  const origReq = sync._request.bind(sync);
+  sync._request = async (path, opts) => {
+    if (path === '/pedagogo/sync/push') {
+      return { results: [] }; // server acks nothing -> tsk_pending stays in outbox
+    }
+    return origReq(path, opts);
+  };
+  await sync.syncNow();
+  const metaAfterSkip = await store.getSyncMeta();
+  assert.equal(metaAfterSkip.lastSeq, 9, 'lastSeq must stop at firstSkippedSeq - 1 (seq 10 skipped -> lastSeq 9)');
+
+  // Logout sends expectedSessionId
+  await sync.disconnect();
+  assert.equal(logoutBodies[0]?.expectedSessionId, 'ws-green-1');
+});
+
+test('cloud-sync: legacy unbound outbox hold, account switch reset, and 401 retry fencing', async () => {
+  const store = new PedagogoIdbStore();
+  await store.init();
+  // Seed unbound pre-cutover subject + outbox (actorUserId is null)
+  await store.saveEntity(
+    'subjects',
+    { id: 'sub_old', code: 'OLD 101', title: 'Pre-upgrade local item', colorToken: 'green', scheduleSlots: [], examDates: [] },
+    { entityType: 'subject' },
+  );
+
+  let holdTriggered = null;
+  let pushCount = 0;
+  let nextActor = 'user-violet';
+
+  const mockFetch = async (url, opts) => {
+    if (url.endsWith('/pedagogo/auth/pair/exchange')) {
+      return new Response(
+        JSON.stringify({
+          role: nextActor === 'user-green' ? 'helper' : 'main',
+          identityKey: nextActor === 'user-green' ? 'green' : 'violet',
+          actorUserId: nextActor,
+          actorLabel: nextActor === 'user-green' ? 'Green' : 'Violet',
+          workspaceOwnerUserId: 'user-violet',
+          workspaceOwnerLabel: 'Violet',
+          webSessionId: `ws-${nextActor}`,
+          accessToken: `tok-${nextActor}`,
+          accessTokenExpiresAt: new Date(Date.now() + 900_000).toISOString(),
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.endsWith('/pedagogo/sync/push')) {
+      pushCount += 1;
+      const body = JSON.parse(opts.body);
+      return new Response(
+        JSON.stringify({
+          results: body.mutations.map((m) => ({ clientMutationId: m.clientMutationId, entityType: m.entityType, entityId: m.entityId, status: 'applied' })),
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/pedagogo/sync/changes')) {
+      return new Response(JSON.stringify({ latestSeq: 2, profile: null, changes: [] }), { status: 200 });
+    }
+    if (url.endsWith('/pedagogo/partner/cheer')) {
+      const body = JSON.parse(opts.body);
+      return new Response(
+        JSON.stringify({ id: 'c_1', authorUserId: 'user-green', recipientUserId: 'user-violet', message: body.message, updatedAt: new Date().toISOString() }),
+        { status: 200 },
+      );
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  const sync = new PedagogoCloudSync({
+    store,
+    fetchImpl: mockFetch,
+    onLegacyOutboxHold: (info) => {
+      holdTriggered = info;
+    },
+  });
+
+  await sync.pairWithCode('VLT123', 'Desktop');
+  assert.equal(sync.legacyOutboxHold, true);
+  assert.equal(holdTriggered?.pendingCount, 1);
+  assert.equal(pushCount, 0, 'Unbound legacy outbox must block push until user reviews');
+
+  // User clears legacy queue & syncs
+  const clearRes = await sync.clearLegacyOutboxAndSync();
+  assert.equal(clearRes.ok, true);
+  assert.equal(sync.legacyOutboxHold, false);
+  assert.equal((await store.loadAll()).subjects.length, 0);
+
+  // Switch account to Green on shared browser -> resets workspace cache cleanly
+  await store.saveEntity(
+    'subjects',
+    { id: 'sub_violet', code: 'VLT 202', title: 'Violet Only Cache', colorToken: 'green', scheduleSlots: [], examDates: [] },
+    { queueSync: false },
+  );
+  nextActor = 'user-green';
+  await sync.pairWithCode('GRN123', 'Shared Browser');
+  const switchedState = await store.loadAll();
+  assert.equal(switchedState.subjects.length, 0, 'Account switch must reset cached workspace entities');
+  assert.equal(switchedState.syncMeta.actorUserId, 'user-green');
+
+  // Empty Cheer Note rejects client-side before hitting PUT /partner/cheer (which requires 1..280 chars)
+  await assert.rejects(() => sync.sendCheerNote('   '), /1 to 280 characters/i);
+
+  // Helper sendCheerNote parses bare PedagogoCheerNoteDto and updates sync_meta.cheerNote without creating any profile outbox mutation
+  await sync.sendCheerNote('Go Violet!');
+  const afterCheer = await store.loadAll();
+  assert.equal(afterCheer.syncMeta.cheerNote?.message, 'Go Violet!');
+  assert.equal(afterCheer.outbox.some((m) => m.entityType === 'profile'), false);
+
+  // 401 retry fencing: switching sessionGeneration during 401 refresh must NOT replay stale request body
+  let retryCalls = 0;
+  const fencedSync = new PedagogoCloudSync({
+    store,
+    fetchImpl: async (url) => {
+      if (url.endsWith('/pedagogo/sync/push')) {
+        retryCalls += 1;
+        fencedSync.sessionGeneration += 1; // simulate mid-flight account switch before 401 refresh finishes
+        return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+      }
+      if (url.endsWith('/pedagogo/auth/refresh')) {
+        return new Response(JSON.stringify({ accessToken: 'new-tok-other', accessTokenExpiresAt: new Date(Date.now() + 900_000).toISOString() }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    },
+  });
+  fencedSync.accessToken = 'stale-tok';
+  fencedSync.accessTokenExpiresAtMs = Date.now() + 600_000;
+  await assert.rejects(
+    () => fencedSync._request('/pedagogo/sync/push', { method: 'POST', body: { mutations: [] } }),
+    /Session changed/i,
+  );
+  assert.equal(retryCalls, 1, '401 must never replay request after sessionGeneration changes');
+});
+
+test('document-parser: rejects files over 25 MB before reading into memory', async () => {
+  let arrayBufferCalled = false;
+  const fakeLargePdf = {
+    name: 'huge-lecture.pdf',
+    size: MAX_DOCUMENT_BYTES + 1024,
+    async arrayBuffer() {
+      arrayBufferCalled = true;
+      return new ArrayBuffer(16);
+    },
+  };
+  await assert.rejects(() => DocumentParser.parseFile(fakeLargePdf), /larger than 25 MB/i);
+  assert.equal(arrayBufferCalled, false, 'Oversized file check must run before calling file.arrayBuffer()');
+});
+
+test('cloud-sync: BroadcastChannel cross-account token_refreshed fences session and notifies onDisconnected', async () => {
+  const prevBC = globalThis.BroadcastChannel;
+  const instances = [];
+  class FakeBroadcastChannel {
+    constructor(name) {
+      this.name = name;
+      this.onmessage = null;
+      instances.push(this);
+    }
+    postMessage(msg) {
+      for (const peer of instances) {
+        if (peer !== this && peer.name === this.name && typeof peer.onmessage === 'function') {
+          peer.onmessage({ data: msg });
+        }
+      }
+    }
+    close() {}
+  }
+  globalThis.BroadcastChannel = FakeBroadcastChannel;
+  try {
+    const store = new PedagogoIdbStore();
+    await store.init();
+    let disconnectReason = null;
+    const sync = new PedagogoCloudSync({
+      store,
+      onDisconnected: (reason) => {
+        disconnectReason = reason || 'locked';
+      },
+    });
+    sync.identity = {
+      role: 'main',
+      identityKey: 'violet',
+      actorUserId: 'user-violet',
+      actorLabel: 'Violet',
+      workspaceOwnerUserId: 'user-violet',
+      workspaceOwnerLabel: 'Violet',
+    };
+    sync.accessToken = 'violet-tok';
+    sync.accessTokenExpiresAtMs = Date.now() + 900_000;
+    const genBefore = sync.sessionGeneration;
+
+    const peerChannel = new FakeBroadcastChannel('pedagogo-desk-auth');
+    peerChannel.postMessage({
+      type: 'token_refreshed',
+      accessToken: 'green-tok',
+      accessTokenExpiresAtMs: Date.now() + 900_000,
+      actorUserId: 'user-green',
+      workspaceOwnerUserId: 'user-violet',
+    });
+
+    assert.equal(disconnectReason, 'account_switched');
+    assert.equal(sync.accessToken, null);
+    assert.equal(sync.identity, null);
+    assert.ok(sync.sessionGeneration > genBefore);
+    sync.destroy();
+  } finally {
+    globalThis.BroadcastChannel = prevBC;
+  }
+});
+
+test('PedagogoV2App helper mode: enforces capabilities, suppresses onboarding, keeps theme local, and sends cheer without full re-render', async () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevLoc = globalThis.location;
+
+  const elementsById = new Map();
+  const makeEl = (id = '', tagName = 'DIV') => {
+    const listeners = new Map();
+    const attrs = new Map();
+    const classes = new Set();
+    const el = {
+      id,
+      tagName,
+      value: '',
+      hidden: id === 'modal-root',
+      disabled: false,
+      innerHTML: '',
+      textContent: '',
+      children: [],
+      dataset: {},
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, force) => {
+          if (force === true) classes.add(c);
+          else if (force === false) classes.delete(c);
+          else if (classes.has(c)) classes.delete(c);
+          else classes.add(c);
+        },
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      removeAttribute: (k) => attrs.delete(k),
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      },
+      remove() {},
+      contains: () => false,
+      focus() {},
+      addEventListener(type, fn) {
+        const list = listeners.get(type) || [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      removeEventListener() {},
+      dispatch(type, evt = { preventDefault() {} }) {
+        for (const fn of [...(listeners.get(type) || [])]) fn(evt);
+      },
+      querySelector(sel) {
+        if (sel === '.modal-panel') return el._panel || null;
+        if (sel === 'h1, h2, h3') return el._heading || null;
+        if (sel.startsWith('#')) return elementsById.get(sel.slice(1)) || null;
+        return null;
+      },
+      querySelectorAll: () => [],
+    };
+    if (id) elementsById.set(id, el);
+    return el;
+  };
+
+  const rootEl = makeEl('pedagogo-v2-root');
+  const modalRoot = makeEl('modal-root');
+  makeEl('toast-root');
+  const cheerForm = makeEl('form-cheer-note', 'FORM');
+  const cheerInput = makeEl('cheer-note-input', 'TEXTAREA');
+  cheerInput.value = 'Proud of you today!';
+  const cheerBtn = makeEl('btn-send-cheer', 'BUTTON');
+  const sidebarEl = makeEl('desk-sidebar', 'ASIDE');
+  const backdropEl = makeEl('desk-sidebar-backdrop', 'DIV');
+  const panelEl = makeEl('', 'DIV');
+  panelEl._heading = makeEl('', 'H2');
+  modalRoot._panel = panelEl;
+
+  globalThis.document = {
+    activeElement: null,
+    documentElement: makeEl('html', 'HTML'),
+    body: makeEl('body', 'BODY'),
+    getElementById: (id) => elementsById.get(id) || null,
+    querySelector: () => null,
+    createElement: (tag) => makeEl('', tag),
+  };
+  globalThis.window = {
+    addEventListener() {},
+    removeEventListener() {},
+    matchMedia: () => ({ matches: false }),
+  };
+  globalThis.location = { protocol: 'https:', reload() {} };
+
+  let app = null;
+  try {
+    const store = new PedagogoIdbStore();
+    await store.init();
+    await store.saveSyncMeta({
+      pairedAt: new Date().toISOString(),
+      role: 'helper',
+      identityKey: 'green',
+      actorUserId: 'user-green',
+      actorLabel: 'Green',
+      workspaceOwnerUserId: 'user-violet',
+      workspaceOwnerLabel: 'Violet',
+    });
+    await store.saveEntity(
+      'study_items',
+      { id: 'si_1', subjectId: null, itemType: 'formula', prompt: 'F=ma', answer: 'Newton 2', confidence: 'new', leitnerBox: 1 },
+      { queueSync: false },
+    );
+
+    let cheerRequests = 0;
+    const sync = new PedagogoCloudSync({
+      store,
+      fetchImpl: async (url, opts) => {
+        if (url.endsWith('/pedagogo/partner/cheer') && opts.method === 'PUT') {
+          cheerRequests += 1;
+          const body = JSON.parse(opts.body);
+          return new Response(
+            JSON.stringify({
+              id: 'ch_1',
+              authorUserId: 'user-green',
+              recipientUserId: 'user-violet',
+              message: body.message,
+              updatedAt: new Date().toISOString(),
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    });
+    sync.accessToken = 'tok-helper';
+    sync.accessTokenExpiresAtMs = Date.now() + 900_000;
+
+    app = await bootPedagogoApp({ store, sync, initialMode: 'offline', skipInitialSync: true });
+
+    // Onboarding must remain suppressed for helper even when profile.onboardingCompleted === false
+    assert.equal(modalRoot.hidden, true, 'Helper boot must not auto-open onboarding');
+    assert.ok(rootEl.innerHTML.includes('Green · Helper'), 'Topbar renders Green · Helper pill');
+    assert.ok(rootEl.innerHTML.includes('form-cheer-note'), 'Helper Today view renders Cheer Note composer');
+    assert.equal(rootEl.innerHTML.includes('data-action="toggle-light-day"'), false, 'Helper Today hides Light Day toggle');
+
+    // Handler guards block Light Day & mastery ratings
+    await app.handleAction('toggle-light-day', {});
+    await app.handleAction('rate-item', { itemId: 'si_1', rating: 'solid' });
+    await app.updateLastResume({ view: 'studio', title: 'Should not write' });
+    assert.equal((await store.getOutbox()).length, 0, 'Guarded actions must not enqueue outbox writes');
+
+    // Toggle sidebar operates directly on DOM classes without calling app.render()
+    let renders = 0;
+    const origRender = app.render.bind(app);
+    app.render = () => {
+      renders += 1;
+      return origRender();
+    };
+    await app.handleAction('toggle-sidebar', {});
+    assert.equal(renders, 0, 'Sidebar drawer toggle must not re-render #pedagogo-v2-root');
+    assert.equal(sidebarEl.classList.contains('open'), true);
+    assert.equal(backdropEl.classList.contains('open'), true);
+
+    // Toggle theme updates syncMeta.localThemeMode without queueing profile outbox
+    await app.handleAction('toggle-theme', {});
+    assert.equal((await store.getSyncMeta()).localThemeMode, 'dark');
+    assert.equal((await store.getOutbox()).length, 0);
+
+    // Submitting inline Cheer Note uses PUT /partner/cheer without full render or profile outbox
+    cheerForm.dispatch('submit', { preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(cheerRequests, 1);
+    assert.equal(renders, 0, 'Cheer note send must not trigger full shell re-render');
+    assert.equal((await store.getOutbox()).length, 0, 'Cheer note must not enqueue profile mutation');
+    assert.equal((await store.getSyncMeta()).cheerNote?.message, 'Proud of you today!');
+    void cheerBtn;
+  } finally {
+    app?.destroy();
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.location = prevLoc;
+  }
 });

@@ -7,6 +7,7 @@
  */
 import { escapeHtml } from '../../utils/sanitize.js';
 import { computeQuietGrowth } from '../companion-engine.js';
+import { getDeskCapabilities } from '../gate-policy.js';
 import { renderFormulaHtml, renderRichStudyMarkdown } from '../math-render.js';
 
 function confidencePill(conf) {
@@ -15,8 +16,9 @@ function confidencePill(conf) {
   return '<span class="pill">New</span>';
 }
 
-export function renderPracticeView(state, ctx) {
-  const { subjects, studyItems } = state;
+export function renderPracticeView(state, ctx = {}) {
+  const { subjects, studyItems, syncMeta } = state;
+  const caps = ctx.capabilities || getDeskCapabilities(syncMeta?.role || 'main');
   const subFilter = ctx.practiceSubjectId || 'ALL';
   const mode = ctx.practiceMode || 'formulas'; // 'formulas' | 'examples' | 'recall' | 'practical'
 
@@ -53,10 +55,14 @@ export function renderPracticeView(state, ctx) {
                   <h3>${escapeHtml(f.prompt)}</h3>
                   <div class="formula-callout">${renderFormulaHtml(f.answer || '')}</div>
                   ${f.sourceSlideRef ? `<span class="muted">Source: ${escapeHtml(f.sourceSlideRef)}</span>` : ''}
-                  <div class="row">
-                    <button type="button" class="btn btn-soft btn-sm" data-action="rate-item" data-item-id="${escapeHtml(f.id)}" data-rating="solid">Got it (Solid)</button>
-                    <button type="button" class="btn btn-sm" data-action="rate-item" data-item-id="${escapeHtml(f.id)}" data-rating="shaky">Still Shaky</button>
-                  </div>
+                  ${
+                    caps.canRateStudyItems
+                      ? `<div class="row">
+                          <button type="button" class="btn btn-soft btn-sm" data-action="rate-item" data-item-id="${escapeHtml(f.id)}" data-rating="solid">Got it (Solid)</button>
+                          <button type="button" class="btn btn-sm" data-action="rate-item" data-item-id="${escapeHtml(f.id)}" data-rating="shaky">Still Shaky</button>
+                        </div>`
+                      : '<span class="muted">Practice preview only - mastery stays on the main desk.</span>'
+                  }
                 </article>`;
             })
             .join('')}</div>`
@@ -108,8 +114,12 @@ export function renderPracticeView(state, ctx) {
                         ? `<button type="button" class="btn btn-primary btn-sm" data-action="reveal-next-step" data-item-id="${escapeHtml(ex.id)}">Reveal Step ${revealedCount + 1}</button>`
                         : `<button type="button" class="btn btn-sm" data-action="reset-steps" data-item-id="${escapeHtml(ex.id)}">Hide Steps</button>`
                     }
-                    <button type="button" class="btn btn-soft btn-sm" data-action="rate-item" data-item-id="${escapeHtml(ex.id)}" data-rating="solid" data-used-hint="false">Solved It (Solid)</button>
-                    <button type="button" class="btn btn-sm" data-action="rate-item" data-item-id="${escapeHtml(ex.id)}" data-rating="shaky" data-used-hint="true">Needed Hint (Shaky)</button>
+                    ${
+                      caps.canRateStudyItems
+                        ? `<button type="button" class="btn btn-soft btn-sm" data-action="rate-item" data-item-id="${escapeHtml(ex.id)}" data-rating="solid" data-used-hint="false">Solved It (Solid)</button>
+                           <button type="button" class="btn btn-sm" data-action="rate-item" data-item-id="${escapeHtml(ex.id)}" data-rating="shaky" data-used-hint="true">Needed Hint (Shaky)</button>`
+                        : ''
+                    }
                   </div>
                 </article>`;
             })
@@ -154,8 +164,12 @@ export function renderPracticeView(state, ctx) {
                           <div class="prose-body" style="margin-top:4px;">${renderRichStudyMarkdown(item.answer || '')}</div>
                         </div>
                         <div class="row">
-                          <button type="button" class="btn btn-primary btn-sm" data-action="rate-item" data-item-id="${escapeHtml(item.id)}" data-rating="solid">Identified (Solid)</button>
-                          <button type="button" class="btn btn-soft btn-sm" data-action="rate-item" data-item-id="${escapeHtml(item.id)}" data-rating="shaky">Shaky</button>
+                          ${
+                            caps.canRateStudyItems
+                              ? `<button type="button" class="btn btn-primary btn-sm" data-action="rate-item" data-item-id="${escapeHtml(item.id)}" data-rating="solid">Identified (Solid)</button>
+                                 <button type="button" class="btn btn-soft btn-sm" data-action="rate-item" data-item-id="${escapeHtml(item.id)}" data-rating="shaky">Shaky</button>`
+                              : ''
+                          }
                           <button type="button" class="btn btn-sm" data-action="toggle-practical" data-item-id="${escapeHtml(item.id)}">Hide Label</button>
                         </div>`
                       : `<div><button type="button" class="btn btn-primary btn-sm" data-action="toggle-practical" data-item-id="${escapeHtml(item.id)}">Reveal Specimen / Label</button></div>`
@@ -212,9 +226,13 @@ export function renderPracticeView(state, ctx) {
                 <div class="stack" style="padding-top:12px;border-top:1px solid var(--nest-border);">
                   ${answerContent}
                   <div class="row" style="margin-top:8px;">
-                    <button type="button" class="btn btn-primary" data-action="drill-rate" data-item-id="${escapeHtml(current.id)}" data-rating="solid">Got it (Solid)</button>
-                    <button type="button" class="btn btn-soft" data-action="drill-rate" data-item-id="${escapeHtml(current.id)}" data-rating="shaky">Shaky</button>
-                    <button type="button" class="btn" data-action="drill-rate" data-item-id="${escapeHtml(current.id)}" data-rating="review_again">Review again</button>
+                    ${
+                      caps.canRateStudyItems
+                        ? `<button type="button" class="btn btn-primary" data-action="drill-rate" data-item-id="${escapeHtml(current.id)}" data-rating="solid">Got it (Solid)</button>
+                           <button type="button" class="btn btn-soft" data-action="drill-rate" data-item-id="${escapeHtml(current.id)}" data-rating="shaky">Shaky</button>
+                           <button type="button" class="btn" data-action="drill-rate" data-item-id="${escapeHtml(current.id)}" data-rating="review_again">Review again</button>`
+                        : `<button type="button" class="btn btn-primary" data-action="next-drill-card">Next Card</button>`
+                    }
                   </div>
                 </div>`
               : `<div><button type="button" class="btn btn-primary" data-action="reveal-drill-answer">Show Answer</button></div>`

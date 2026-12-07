@@ -1,13 +1,14 @@
 {
-  "name": "Pedagogo Desk — Peaceful Companion for Future Educators",
+  "id": "./",
+  "name": "Pedagogo Desk — Science Study Notebook",
   "short_name": "Pedagogo",
-  "description": "Tranquil desktop sanctuary for education students: courses, 4As/7Es lesson plans, practicum DTR hours, reading desk, LET reviewer, and peer sync.",
+  "description": "Calm BSEd Science study workspace for laptop and mobile: courses, 4As/7Es lesson plans, reviewer studio, practice flashcards, and Nest sync.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#FAF8F3",
-  "theme_color": "#3B6347",
+  "theme_color": "#F5F2EB",
   "icons": [
     {
       "src": "icons/icon-192.png",
